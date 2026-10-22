@@ -10,6 +10,7 @@ same from any working directory.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from pydantic import Field, field_validator
@@ -78,7 +79,18 @@ class Settings(BaseSettings):
         str(Path.home() / "me/job/prepare/bin/whisper.sh"), alias="TT_WHISPER_SCRIPT"
     )
 
-    @field_validator("data_dir", "cookies_file", "whisper_script")
+    # Claude Code CLI used by the distill pipeline (`claude -p` on the subscription).
+    # launchd's PATH lacks /opt/homebrew/bin, so the plist sets an absolute path.
+    claude_bin: str = Field(
+        default_factory=lambda: shutil.which("claude") or "claude", alias="TT_CLAUDE_BIN"
+    )
+    # Neutral working directory for `claude -p`, outside the repo, so no project
+    # CLAUDE.md / settings / git context leaks into the (paid) prompt.
+    llm_cwd: str = Field(
+        str(Path.home() / "Library/Caches/tiktokpars/llm-cwd"), alias="TT_LLM_CWD"
+    )
+
+    @field_validator("data_dir", "cookies_file", "whisper_script", "llm_cwd")
     @classmethod
     def _resolve_path(cls, value: str) -> str:
         return _under_root(value) if value else value

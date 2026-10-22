@@ -1,0 +1,273 @@
+import json
+import os
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from tiktokpars import service
+from tiktokpars.config import Settings
+from tiktokpars.db.models import LLMCall, QuotaSnapshot
+from tiktokpars.distill import llm
+
+FIXTURES = Path(__file__).parent / "fixtures"
+LEAN_FLAGS = ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
+              "--no-session-persistence"]
+
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    """A Store whose claude is fixtures/fake_claude.py; returns (store, dump dir)."""
+    dump = tmp_path / "calls"
+    dump.mkdir()
+    wrapper = tmp_path / "claude"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FIXTURES / "fake_claude.py"}" "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("FAKE_CLAUDE_DIR", str(dump))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-leak")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok-must-not-leak")
+    settings = Settings(
+        TT_DATABASE_URL=f"sqlite:///{tmp_path / 'db.sqlite'}", TT_DATA_DIR=str(tmp_path),
+        TT_CLAUDE_BIN=str(wrapper), TT_LLM_CWD=str(tmp_path / "llm-cwd"))
+    return service.Store(settings), dump
+
+
+def _calls(dump: Path) -> list[dict]:
+    return [json.loads((dump / f"call-{i}.json").read_text())
+            for i in range(1, len(list(dump.glob("call-*.json"))) + 1)]
+
+
+def _rows(store, model):
+    with store.sessions() as session:
+        return list(session.scalars(select(model).order_by(model.id)))
+
+
+def _flag(argv, name):
+    return argv[argv.index(name) + 1]
+
+
+# --- argv -------------------------------------------------------------------------
+
+
+def _preset_argv(stage):
+    p = llm.STAGES[stage]
+    return llm.build_argv(stage, p.model, "SYS", tools=p.tools, max_turns=p.max_turns,
+                          restricted=p.restricted, claude_bin="/bin/claude")
+
+
+@pytest.mark.parametrize("stage", list(llm.STAGES))
+def test_argv_lean_flags_every_stage(stage):
+    argv = _preset_argv(stage)
+    assert argv[0] == "/bin/claude"
+    for flag in LEAN_FLAGS:
+        assert flag in argv
+    assert _flag(argv, "--setting-sources") == ""
+    assert _flag(argv, "--permission-prompts") == "none"
+    assert _flag(argv, "--system-prompt") == "SYS"
+    assert _flag(argv, "--model") == llm.STAGES[stage].model
+
+
+def test_argv_text_stages_have_no_tools():
+    for stage in ("triage", "distill"):
+        argv = _preset_argv(stage)
+        assert _flag(argv, "--tools") == ""
+        assert "--allowedTools" not in argv and "--restricted" not in argv
+        assert "--max-turns" not in argv
+    assert _flag(_preset_argv("triage"), "--model") == "haiku"
+    assert _flag(_preset_argv("distill"), "--model") == "sonnet"
+
+
+def test_argv_dig_has_tools_and_allowed_tools():
+    argv = _preset_argv("dig")
+    assert _flag(argv, "--model") == "opus"
+    assert _flag(argv, "--tools") == "WebSearch,WebFetch"
+    assert _flag(argv, "--allowedTools") == "WebSearch,WebFetch"
+    assert _flag(argv, "--max-turns") == "12"
+    assert "--restricted" not in argv
+
+
+def test_argv_poc_restricted_without_bash():
+    argv = _preset_argv("poc")
+    assert "--restricted" in argv
+    assert _flag(argv, "--tools") == "Read,Write,Edit"
+    assert _flag(argv, "--allowedTools") == "Read,Write,Edit"
+    assert _flag(argv, "--max-turns") == "40"
+    assert not any("bash" in a.lower() for a in argv)
+
+
+def test_argv_rejects_bash_and_unknown_stage():
+    with pytest.raises(ValueError):
+        llm.build_argv("poc", "opus", "S", tools=("Read", "Bash(ls *)"))
+    with pytest.raises(ValueError):
+        llm.build_argv("nope", "haiku", "S")
+
+
+def test_argv_json_schema():
+    argv = llm.build_argv("triage", "haiku", "S", json_schema={"type": "object"})
+    assert json.loads(_flag(argv, "--json-schema")) == {"type": "object"}
+
+
+# --- parsing ----------------------------------------------------------------------
+
+
+def test_parse_real_stream_sample():
+    result, quota = llm.parse_stream((FIXTURES / "stream_lean_haiku.jsonl").read_text())
+    assert result["result"] == '{"ok": true}' and result["is_error"] is False
+    assert quota["five_hour"] == 0.77 and quota["seven_day"] == 0.53
+    assert quota["five_hour_resets_at"] == datetime.fromtimestamp(1792674000, tz=UTC)
+    assert quota["seven_day_resets_at"] == datetime.fromtimestamp(1793174400, tz=UTC)
+
+
+def test_parse_quota_from_spec_sample():
+    event = {"type": "rate_limit_event", "rate_limit_info": {
+        "status": "allowed", "resetsAt": 1792674000, "rateLimitType": "five_hour",
+        "unifiedWindows": {"five_hour": {"utilization": 0.53, "resetsAt": 1792674000},
+                           "seven_day": {"utilization": 0.49, "resetsAt": 1793174400}}}}
+    q = llm.parse_quota(event)
+    assert (q["status"], q["five_hour"], q["seven_day"]) == ("allowed", 0.53, 0.49)
+
+
+def test_structured_output_used_with_json_schema():
+    result, _ = llm.parse_stream((FIXTURES / "stream_json_schema_haiku.jsonl").read_text())
+    res = llm.LLMResult(ok=False)
+    llm._fill_from_result(res, result)
+    assert res.data["answer"] is True and res.input_tokens == 2
+
+
+@pytest.mark.parametrize("text, expected", [
+    ('{"a": 1}', {"a": 1}),
+    ('Here:\n```json\n{"a": {"b": "}"}}\n```\nbye', {"a": {"b": "}"}}),
+    ('Answer: {"a": [1, 2], "s": "x{y"} trailing {junk', {"a": [1, 2], "s": "x{y"}),
+    ("{not json} then {\"ok\": true}", {"ok": True}),
+    ("no json here", None),
+    ("[1, 2]", None),
+])
+def test_extract_json(text, expected):
+    assert llm.extract_json(text) == expected
+
+
+@pytest.mark.parametrize("stderr, text, rc, expected", [
+    ("", "Not logged in · Please run /login", 1, True),
+    ("", "Invalid API key · Please run /login", 1, True),
+    ("API Error: 401 authentication_error", "", 1, True),
+    ("error: unknown option '--frobnicate'", "", 1, True),
+    ("error: option '--model <model>' argument missing", "", 1, True),
+    ("getaddrinfo ENOTFOUND api.anthropic.com", "", 1, True),
+    ("read ECONNRESET", "", 1, True),
+    ("", "API Error: 429 rate_limit_error", 1, True),
+    ("", "error_max_turns", 1, False),
+    ("", "invalid json", 0, False),
+    ("", "Not logged in", None, False),  # our own timeout kill: item error
+])
+def test_classify_error(stderr, text, rc, expected):
+    assert llm.classify_error(stderr, text, rc) is expected
+
+
+# --- run_claude with the fake CLI ------------------------------------------------
+
+
+def test_good_call_parses_and_logs(fake, monkeypatch):
+    store, dump = fake
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "good")
+    res = llm.run_claude(store, "triage", "ПРОМПТ " * 5000, system="SYS", video_id="v1")
+    assert res.ok and res.data == {"ok": True} and not res.system_error
+    assert (res.input_tokens, res.output_tokens, res.cache_create, res.cache_read) == (2, 9, 574, 0)
+    assert res.cost_usd == pytest.approx(0.0001195) and res.duration_ms == 1368
+    assert res.quota["five_hour"] == 0.77
+
+    [call] = _calls(dump)
+    assert "ANTHROPIC_API_KEY" not in call["env"] and "ANTHROPIC_AUTH_TOKEN" not in call["env"]
+    assert call["stdin"] == "ПРОМПТ " * 5000  # prompt via stdin, not argv
+    assert not any("ПРОМПТ" in a for a in call["argv"])
+    assert _flag(call["argv"], "--model") == "haiku"
+    assert Path(call["cwd"]).resolve() == Path(store.settings.llm_cwd).resolve()
+
+    [row] = _rows(store, LLMCall)
+    assert (row.stage, row.model, row.video_id, row.ok, row.error) == ("triage", "haiku", "v1",
+                                                                       True, None)
+    assert (row.input_tokens, row.output_tokens, row.cache_create) == (2, 9, 574)
+    assert row.cost_usd == pytest.approx(0.0001195) and row.duration_ms == 1368
+    [snap] = _rows(store, QuotaSnapshot)
+    assert (snap.five_hour, snap.seven_day) == (0.77, 0.53)
+    assert snap.five_hour_resets_at.replace(tzinfo=UTC) == datetime.fromtimestamp(
+        1792674000, tz=UTC)
+
+
+def test_model_override_and_text_mode(fake, monkeypatch):
+    store, dump = fake
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "bad")
+    res = llm.run_claude(store, "distill", "p", system="S", model="haiku", expect_json=False)
+    assert res.ok and res.data is None and res.text.startswith("Sure!")
+    assert _flag(_calls(dump)[0]["argv"], "--model") == "haiku"
+    assert len(_rows(store, LLMCall)) == 1
+
+
+def test_bad_then_good_retries_once(fake, monkeypatch):
+    store, dump = fake
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "bad_then_good")
+    res = llm.run_claude(store, "distill", "TRANSCRIPT", system="SYS")
+    assert res.ok and res.data == {"ok": True}
+    _first, second = _calls(dump)
+    assert _flag(second["argv"], "--system-prompt") == "SYS"
+    assert second["stdin"].startswith("TRANSCRIPT")
+    assert "Sure! The video is about trading" in second["stdin"]
+    assert second["stdin"].rstrip().endswith(llm.JSON_RETRY_INSTRUCTION)
+    rows = _rows(store, LLMCall)
+    assert [(r.stage, r.ok, r.error) for r in rows] == [("distill", False, "invalid json"),
+                                                        ("distill", True, None)]
+    assert len(_rows(store, QuotaSnapshot)) == 2
+
+
+def test_always_bad_json_gives_up_after_one_retry(fake, monkeypatch):
+    store, dump = fake
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "bad")
+    res = llm.run_claude(store, "triage", "p", system="S")
+    assert not res.ok and res.error == "invalid json" and not res.system_error
+    assert len(_calls(dump)) == 2
+    assert [(r.ok, r.error) for r in _rows(store, LLMCall)] == [(False, "invalid json")] * 2
+
+
+def test_timeout_kills_process_and_logs(fake, monkeypatch):
+    store, dump = fake
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "sleep")
+    started = time.monotonic()
+    res = llm.run_claude(store, "dig", "p", system="S", timeout=1)
+    assert time.monotonic() - started < 10
+    assert not res.ok and res.error == "timeout" and not res.system_error
+    pid = int((dump / "pid").read_text())
+    with pytest.raises(ProcessLookupError):  # killed and reaped
+        os.kill(pid, 0)
+    [row] = _rows(store, LLMCall)
+    assert (row.stage, row.model, row.ok, row.error) == ("dig", "opus", False, "timeout")
+    assert row.duration_ms >= 1000
+    assert _rows(store, QuotaSnapshot) == []
+
+
+def test_not_logged_in_is_system_error(fake, monkeypatch):
+    store, dump = fake
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "nologin")
+    res = llm.run_claude(store, "distill", "p", system="S")
+    assert not res.ok and res.system_error and "Not logged in" in res.error
+    assert len(_calls(dump)) == 1  # no JSON retry for a failed call
+    [row] = _rows(store, LLMCall)
+    assert not row.ok and "/login" in row.error
+
+
+def test_unknown_option_is_system_error(fake, monkeypatch):
+    store, _ = fake
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "badflag")
+    res = llm.run_claude(store, "triage", "p", system="S")
+    assert not res.ok and res.system_error and "unknown option" in res.error
+    [row] = _rows(store, LLMCall)
+    assert not row.ok
+
+
+def test_missing_binary_is_system_error(fake, tmp_path):
+    store, _ = fake
+    store.settings.claude_bin = str(tmp_path / "no-such-claude")
+    res = llm.run_claude(store, "triage", "p", system="S")
+    assert not res.ok and res.system_error and "cannot start claude" in res.error
+    assert len(_rows(store, LLMCall)) == 1

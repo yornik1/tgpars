@@ -1,0 +1,373 @@
+"""One ``claude -p`` call on the Claude subscription, with its cost in the ledger.
+
+The CLI runs lean (no settings, no MCP, no session file, a neutral cwd outside
+the repo) so a call carries ~600 tokens of overhead instead of ~31k. The prompt
+goes through stdin, not argv, so a 60k-character transcript never hits the
+argument-length limit. ``--output-format stream-json --verbose`` gives us the
+``result`` event (text, usage, cost) and the ``rate_limit_event`` (how much of
+the 5-hour / 7-day subscription windows is used).
+
+Ledger rule: every *invocation* of the CLI writes exactly one ``llm_calls`` row,
+whatever happened (timeout, crash, unparsable answer). The single JSON retry is
+a second invocation, so it writes a second row with the same ``stage``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import subprocess
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from ..db.models import LLMCall, QuotaSnapshot
+
+log = logging.getLogger("tiktokpars.distill.llm")
+
+JSON_RETRY_INSTRUCTION = "Ответь ТОЛЬКО валидным JSON-объектом без пояснений"
+_SCRUBBED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+
+
+@dataclass(frozen=True)
+class StagePreset:
+    model: str
+    tools: tuple[str, ...]
+    max_turns: int | None
+    restricted: bool
+    timeout: int  # seconds
+
+
+# poc writes files but never runs them: no Bash, ever (the person starts the prototype).
+STAGES: dict[str, StagePreset] = {
+    "triage": StagePreset("haiku", (), None, False, 120),
+    "distill": StagePreset("sonnet", (), None, False, 300),
+    "dig": StagePreset("opus", ("WebSearch", "WebFetch"), 12, False, 900),
+    "poc": StagePreset("opus", ("Read", "Write", "Edit"), 40, True, 1800),
+}
+
+
+@dataclass
+class LLMResult:
+    ok: bool
+    text: str = ""
+    data: dict[str, Any] | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_create: int = 0
+    cache_read: int = 0
+    cost_usd: float = 0.0
+    duration_ms: int = 0
+    quota: dict[str, Any] | None = None
+    error: str | None = None
+    # True = the CLI/account/network is broken, not this item: the caller must not
+    # spend an attempt and should pause the lane.
+    system_error: bool = False
+
+
+def build_argv(
+    stage: str,
+    model: str,
+    system_prompt: str,
+    *,
+    tools: tuple[str, ...] | list[str] = (),
+    max_turns: int | None = None,
+    restricted: bool = False,
+    json_schema: dict[str, Any] | str | None = None,
+    claude_bin: str = "claude",
+) -> list[str]:
+    """The lean ``claude -p`` command line; the prompt itself goes to stdin."""
+    if stage not in STAGES:
+        raise ValueError(f"unknown stage {stage!r}; expected one of {sorted(STAGES)}")
+    if any(t.split("(")[0].strip() == "Bash" for t in tools):
+        raise ValueError("Bash is never allowed for pipeline calls")
+    argv = [
+        claude_bin, "-p",
+        "--model", model,
+        "--output-format", "stream-json", "--verbose",
+        "--setting-sources", "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--permission-prompts", "none",
+        "--system-prompt", system_prompt,
+    ]
+    if tools:
+        # --tools = what exists, --allowedTools = what runs without a prompt; both needed.
+        joined = ",".join(tools)
+        argv += ["--tools", joined, "--allowedTools", joined]
+    else:
+        argv += ["--tools", ""]
+    if restricted:
+        argv.append("--restricted")
+    if max_turns is not None:
+        argv += ["--max-turns", str(max_turns)]
+    if json_schema is not None:
+        schema = json_schema if isinstance(json_schema, str) else json.dumps(json_schema)
+        argv += ["--json-schema", schema]
+    return argv
+
+
+# --- errors ---------------------------------------------------------------------
+
+_SYSTEM_ERROR_PATTERNS = [
+    # not logged in / auth
+    r"not logged in", r"/login", r"\b401\b", r"authenticat", r"invalid api key",
+    r"oauth token",
+    # the CLI changed under us
+    r"unknown option", r"error: option", r"unknown (flag|argument)", r"unrecognized option",
+    # network
+    r"ENOTFOUND", r"ECONNRESET", r"ETIMEDOUT", r"ECONNREFUSED", r"EAI_AGAIN", r"\bnetwork\b",
+    # subscription / API rate limits
+    r"\b429\b", r"rate.?limit", r"usage limit", r"hit your limit", r"overloaded",
+]
+_SYSTEM_ERROR_RE = re.compile("|".join(_SYSTEM_ERROR_PATTERNS), re.IGNORECASE)
+
+
+def classify_error(stderr: str, result_text: str, returncode: int | None) -> bool:
+    """True when a FAILED call failed for a system reason (auth, CLI flags, network,
+    rate limit) rather than because of this item. Only call it for failed calls:
+    a normal answer may well mention "network"."""
+    if returncode is None:  # killed by our own timeout: the item's problem
+        return False
+    return bool(_SYSTEM_ERROR_RE.search(f"{stderr or ''}\n{result_text or ''}"))
+
+
+# --- JSON extraction ------------------------------------------------------------
+
+_FENCE_RE = re.compile(r"```(?:json)?\s*\n?(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def _balanced_objects(text: str):
+    """Yield every top-level-balanced ``{...}`` substring, in order of its start."""
+    for start, ch in enumerate(text):
+        if ch != "{":
+            continue
+        depth, in_str, escaped = 0, False, False
+        for i in range(start, len(text)):
+            c = text[i]
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif c == "\\":
+                    escaped = True
+                elif c == '"':
+                    in_str = False
+            elif c == '"':
+                in_str = True
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    yield text[start : i + 1]
+                    break
+
+
+def extract_json(text: str) -> dict[str, Any] | None:
+    """A JSON object from a model answer: a fenced ```json block, else the first
+    balanced ``{...}`` that parses. None when there is none."""
+    if not text:
+        return None
+    candidates = [m.group(1).strip() for m in _FENCE_RE.finditer(text)]
+    candidates.append(text.strip())
+    for cand in candidates:
+        try:
+            value = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    for cand in _balanced_objects(text):
+        try:
+            value = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+# --- stream parsing -------------------------------------------------------------
+
+
+def _epoch(value: Any) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(float(value), tz=UTC)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def parse_quota(event: dict[str, Any]) -> dict[str, Any]:
+    info = event.get("rate_limit_info") or {}
+    windows = info.get("unifiedWindows") or {}
+    five = windows.get("five_hour") or {}
+    seven = windows.get("seven_day") or {}
+    return {
+        "status": info.get("status"),
+        "five_hour": five.get("utilization"),
+        "seven_day": seven.get("utilization"),
+        "five_hour_resets_at": _epoch(five.get("resetsAt")),
+        "seven_day_resets_at": _epoch(seven.get("resetsAt")),
+    }
+
+
+def parse_stream(stdout: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """(last ``result`` event, quota from the last ``rate_limit_event``)."""
+    result = quota = None
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") == "result":
+            result = event
+        elif event.get("type") == "rate_limit_event":
+            quota = parse_quota(event)
+    return result, quota
+
+
+def _fill_from_result(res: LLMResult, event: dict[str, Any]) -> None:
+    usage = event.get("usage") or {}
+    res.input_tokens = int(usage.get("input_tokens") or 0)
+    res.output_tokens = int(usage.get("output_tokens") or 0)
+    res.cache_create = int(usage.get("cache_creation_input_tokens") or 0)
+    res.cache_read = int(usage.get("cache_read_input_tokens") or 0)
+    res.cost_usd = float(event.get("total_cost_usd") or 0.0)
+    if event.get("duration_ms"):
+        res.duration_ms = int(event["duration_ms"])
+    res.text = event.get("result") or ""
+    structured = event.get("structured_output")  # present with --json-schema
+    if isinstance(structured, dict):
+        res.data = structured
+
+
+# --- running --------------------------------------------------------------------
+
+
+def _child_env() -> dict[str, str]:
+    """The subscription login lives in the Keychain; an API key in the env would
+    silently switch the CLI to pay-per-token billing."""
+    env = dict(os.environ)
+    for key in _SCRUBBED_ENV:
+        env.pop(key, None)
+    return env
+
+
+def _invoke(argv: list[str], prompt: str, *, cwd: str, timeout: float) -> LLMResult:
+    """Run the CLI once and parse what it printed. Writes nothing."""
+    started = time.monotonic()
+    try:
+        # No start_new_session: when launchd kills the daemon, its claude children go too.
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cwd=cwd, env=_child_env(), text=True, encoding="utf-8", errors="replace",
+        )
+    except OSError as exc:
+        return LLMResult(ok=False, error=f"cannot start claude: {exc}", system_error=True)
+    try:
+        stdout, stderr = proc.communicate(input=prompt, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe:
+                pipe.close()
+        elapsed = int((time.monotonic() - started) * 1000)
+        return LLMResult(ok=False, error="timeout", duration_ms=elapsed)
+    res = LLMResult(ok=False, duration_ms=int((time.monotonic() - started) * 1000))
+    event, res.quota = parse_stream(stdout)
+    if event is not None:
+        _fill_from_result(res, event)
+    rejected = bool(res.quota and res.quota.get("status") == "rejected")
+    if event is not None and proc.returncode == 0 and not event.get("is_error"):
+        res.ok = True
+        return res
+    if event is None:
+        tail = (stderr or stdout or "").strip()[-500:]
+        res.error = f"exit {proc.returncode}: {tail}" if tail else f"exit {proc.returncode}"
+    else:
+        detail = res.text or event.get("subtype") or "error"
+        res.error = f"{detail} (exit {proc.returncode})"
+        status = event.get("api_error_status")
+        if status:
+            res.error += f" api_error_status={status}"
+    res.system_error = rejected or classify_error(stderr, res.error, proc.returncode)
+    return res
+
+
+def _record(store, stage: str, model: str, video_id: str | None, res: LLMResult) -> None:
+    with store.sessions() as session:
+        session.add(LLMCall(
+            video_id=video_id, stage=stage, model=model,
+            input_tokens=res.input_tokens, output_tokens=res.output_tokens,
+            cache_create=res.cache_create, cache_read=res.cache_read,
+            cost_usd=res.cost_usd, duration_ms=res.duration_ms,
+            ok=res.ok, error=res.error,
+        ))
+        q = res.quota
+        if q:
+            session.add(QuotaSnapshot(
+                five_hour=q.get("five_hour"), seven_day=q.get("seven_day"),
+                five_hour_resets_at=q.get("five_hour_resets_at"),
+                seven_day_resets_at=q.get("seven_day_resets_at"),
+            ))
+        session.commit()
+
+
+def _call_once(store, stage, model, video_id, argv, prompt, cwd, timeout, expect_json):
+    res = _invoke(argv, prompt, cwd=cwd, timeout=timeout)
+    if res.ok and expect_json and res.data is None:
+        res.data = extract_json(res.text)
+        if res.data is None:
+            res.ok = False
+            res.error = "invalid json"
+    _record(store, stage, model, video_id, res)
+    if not res.ok:
+        log.warning("claude %s/%s failed: %s", stage, model, res.error)
+    return res
+
+
+def run_claude(
+    store,
+    stage: str,
+    prompt: str,
+    *,
+    system: str,
+    video_id: str | None = None,
+    model: str | None = None,
+    cwd: str | None = None,
+    timeout: float | None = None,
+    expect_json: bool = True,
+    json_schema: dict[str, Any] | str | None = None,
+) -> LLMResult:
+    """Call Claude for one pipeline stage and log the call(s).
+
+    With ``expect_json`` an answer without a JSON object gets ONE retry (same
+    system prompt, the previous answer and a "JSON only" instruction appended);
+    that retry is its own ``llm_calls`` row. Still no JSON -> ``error='invalid json'``.
+    """
+    preset = STAGES[stage]
+    model = model or preset.model
+    argv = build_argv(
+        stage, model, system, tools=preset.tools, max_turns=preset.max_turns,
+        restricted=preset.restricted, json_schema=json_schema,
+        claude_bin=store.settings.claude_bin,
+    )
+    cwd = cwd or store.settings.llm_cwd
+    Path(cwd).mkdir(parents=True, exist_ok=True)
+    timeout = timeout if timeout is not None else preset.timeout
+
+    res = _call_once(store, stage, model, video_id, argv, prompt, cwd, timeout, expect_json)
+    if res.error != "invalid json":
+        return res
+    retry_prompt = (
+        f"{prompt}\n\n---\nТвой предыдущий ответ:\n{res.text}\n---\n\n{JSON_RETRY_INSTRUCTION}"
+    )
+    return _call_once(store, stage, model, video_id, argv, retry_prompt, cwd, timeout, True)
