@@ -28,7 +28,7 @@ from sqlalchemy import delete, func, select
 
 from ..config import PROJECT_ROOT, load_settings
 from ..db.models import LLMCall, QuotaSnapshot, Video, WatchedChannel
-from ..distill import pipeline, queue
+from ..distill import burn, pipeline, queue
 from ..distill import settings as cfg
 from ..distill.notify import make_event_handler
 from ..media import video_info
@@ -198,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--backlog", type=int, default=5, help="latest videos to take on adding")
     uw = sub.add_parser("unwatch", help="take a channel out of the feed")
     uw.add_argument("channel")
+    bp = sub.add_parser("burn", help="«жечь»: spend the 5-hour window on digs / old videos / PoC")
+    bp.add_argument("action", choices=("start", "stop", "status"))
     sub.add_parser("install-agent", help="install and start the LaunchAgent")
     sub.add_parser("uninstall-agent", help="stop and remove the LaunchAgent")
     args = p.parse_args(argv)
@@ -225,6 +227,17 @@ def main(argv: list[str] | None = None) -> int:
                                  on_event=make_event_handler(store))
         if done is not None:
             print(json.dumps({"processed": done}, ensure_ascii=False))
+        return 0
+    if args.cmd == "burn":
+        on_event = make_event_handler(store)
+        if args.action == "start":
+            state = burn.start(store.sessions)
+            on_event("burn_started", until=state["until"], cap=state["cap"])
+        elif args.action == "stop":
+            if burn.is_active(store.sessions):
+                on_event("burn_done", reason="manual")
+            burn.stop(store.sessions)
+        print(json.dumps(burn.status(store.sessions), ensure_ascii=False))
         return 0
     if args.cmd == "status":
         data = status_data(store)

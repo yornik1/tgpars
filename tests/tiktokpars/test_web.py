@@ -434,3 +434,15 @@ def test_settings_reject_nan_and_too_frequent_discover(tmp_path, monkeypatch):
                 {"discover_every_min": 5}):
         assert client.put("/api/pipeline/settings", json=bad).status_code == 400, bad
     assert client.put("/api/pipeline/settings", json={"discover_every_min": 10}).status_code == 200
+
+
+def test_burn_start_stop_and_status(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    assert client.get("/api/pipeline/status").json()["burn"]["active"] is False
+    on = client.post("/api/burn/start").json()
+    assert on["active"] and on["until"]
+    assert client.get("/api/pipeline/status").json()["burn"]["active"] is True
+    assert client.post("/api/burn/start", headers={"Origin": "https://evil.example"}).status_code == 403
+    off = client.post("/api/burn/stop").json()
+    assert off["active"] is False
+    assert 'id="burn"' in client.get("/").text

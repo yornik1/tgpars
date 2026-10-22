@@ -1,0 +1,188 @@
+"""«🔥 Жечь до лимита»: spend the current 5-hour subscription window on purpose.
+
+While burn mode is on (until the window resets or reaches ``burn_cap``):
+  * daily limits are ignored;
+  * when the queues run dry, work is added in this order:
+      1. Opus dig for every useful card that has no dig yet (best score first);
+      2. older videos of the watched channels (already listed ones first, then a
+         deeper listing of each channel, once per burn);
+  * a dig that says «стоит PoC» queues the prototype by itself.
+
+The daemon calls :func:`tick` every minute; the state lives in pipeline_settings,
+so the web button and the daemon share it without a restart.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select
+
+from .. import service
+from ..db.models import (
+    Analysis,
+    PipelineItem,
+    PipelineSetting,
+    QuotaSnapshot,
+    Video,
+    WatchedChannel,
+    as_utc,
+)
+from ..targets import Channel
+from . import queue
+from . import settings as cfg
+
+log = logging.getLogger("tiktokpars.distill.burn")
+
+UNTIL = "burn_until"
+LISTED = "burn_listed"  # burn session id whose deeper channel listing was done
+WINDOW = timedelta(hours=5)
+REFILL_WHEN_BELOW = 2  # keep at least this many items waiting in a lane
+REFILL_BATCH = 4
+DEEP_LISTING = 60  # videos per channel for the once-per-burn deeper listing
+BURN_PRIORITY = 20
+
+EventFn = Callable[..., None]
+
+
+def latest_quota(sessions: Any) -> QuotaSnapshot | None:
+    with sessions() as session:
+        return session.scalars(
+            select(QuotaSnapshot).order_by(QuotaSnapshot.ts.desc()).limit(1)
+        ).first()
+
+
+def until(sessions: Any) -> datetime | None:
+    return cfg.get_time(sessions, UNTIL)
+
+
+def status(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    end = until(sessions)
+    snap = latest_quota(sessions)
+    return {
+        "active": bool(end and end > now),
+        "until": end.isoformat() if end else None,
+        "cap": cfg.get(sessions, "burn_cap"),
+        "five_hour": snap.five_hour if snap else None,
+    }
+
+
+def is_active(sessions: Any, now: datetime | None = None) -> bool:
+    end = until(sessions)
+    return bool(end and end > (now or datetime.now(UTC)))
+
+
+def start(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
+    """Burn until the current 5-hour window resets (or 5 h from now if unknown)."""
+    now = now or datetime.now(UTC)
+    snap = latest_quota(sessions)
+    reset = as_utc(snap.five_hour_resets_at) if snap else None
+    end = reset if reset and now < reset <= now + WINDOW else now + WINDOW
+    cfg.set_time(sessions, UNTIL, end)
+    return status(sessions, now)
+
+
+def stop(sessions: Any) -> None:
+    cfg.set_time(sessions, UNTIL, datetime(1970, 1, 1, tzinfo=UTC))
+
+
+def _waiting(sessions: Any, stages: tuple[str, ...]) -> int:
+    with sessions() as session:
+        return session.scalar(
+            select(func.count()).select_from(PipelineItem)
+            .where(PipelineItem.stage.in_(stages), PipelineItem.status.in_(("queued", "running")))
+        ) or 0
+
+
+def queue_undug_cards(sessions: Any, limit: int = REFILL_BATCH) -> int:
+    """Dig useful cards that were never dug (best score first)."""
+    with sessions() as session:
+        has_dig = select(PipelineItem.video_id).where(PipelineItem.stage == "dig")
+        ids = session.scalars(
+            select(Analysis.video_id)
+            .join(Video, Video.video_id == Analysis.video_id)
+            .where(Analysis.kind == "distill", Analysis.useful.is_(True),
+                   Analysis.video_id.not_in(has_dig))
+            .order_by(Analysis.score.desc().nulls_last())
+            .limit(limit)
+        ).all()
+    return sum(queue.enqueue(sessions, vid, "dig", priority=BURN_PRIORITY, bypass_limit=True)
+               for vid in ids)
+
+
+def queue_older_videos(sessions: Any, limit: int = REFILL_BATCH) -> int:
+    """Transcribe already-listed videos of watched channels that never entered the pipeline."""
+    with sessions() as session:
+        known = select(PipelineItem.video_id)
+        rows = session.execute(
+            select(Video.video_id)
+            .join(WatchedChannel, (WatchedChannel.platform == Video.platform)
+                  & (WatchedChannel.username == Video.username))
+            .where(Video.video_id.not_in(known))
+            .order_by(func.coalesce(Video.posted_at, Video.first_seen_at).desc())
+            .limit(limit)
+        ).scalars().all()
+    return sum(queue.enqueue(sessions, vid, "transcribe", priority=BURN_PRIORITY,
+                             bypass_limit=True) for vid in rows)
+
+
+def list_deeper(store: service.Store, burn_id: str) -> int:
+    """Once per burn: list more of each watched channel so there is old material."""
+    sessions = store.sessions
+    with sessions() as session:
+        row = session.get(PipelineSetting, LISTED)
+        if row is not None and row.value == burn_id:
+            return 0
+        channels = [(w.platform, w.username) for w in session.scalars(select(WatchedChannel))]
+    for platform, username in channels:
+        try:
+            service.collect_channel(store, Channel(platform, username), limit=DEEP_LISTING)
+        except Exception as exc:  # noqa: BLE001 - one blocked channel must not stop the burn
+            log.warning("burn: deeper listing of %s:%s failed: %s", platform, username, exc)
+    with sessions() as session:
+        row = session.get(PipelineSetting, LISTED)
+        if row is None:
+            session.add(PipelineSetting(key=LISTED, value=burn_id))
+        else:
+            row.value = burn_id
+        session.commit()
+    return len(channels)
+
+
+def tick(store: service.Store, emit: EventFn, now: datetime | None = None) -> str:
+    """One step of burn mode. Returns what happened (for logs and tests)."""
+    sessions = store.sessions
+    now = now or datetime.now(UTC)
+    end = until(sessions)
+    if not end or end <= now:
+        return "off"
+    snap = latest_quota(sessions)
+    cap = cfg.get(sessions, "burn_cap")
+    if snap is not None and snap.five_hour is not None and snap.five_hour >= cap:
+        stop(sessions)
+        emit("burn_done", reason="cap", five_hour=snap.five_hour)
+        return "done:cap"
+    added = 0
+    if _waiting(sessions, ("dig", "poc")) < REFILL_WHEN_BELOW:
+        added += queue_undug_cards(sessions)
+    if _waiting(sessions, ("transcribe", "triage", "distill")) < REFILL_WHEN_BELOW:
+        older = queue_older_videos(sessions)
+        if not older and list_deeper(store, end.isoformat()):
+            older = queue_older_videos(sessions)
+        added += older
+    return f"refill:{added}"
+
+
+def expire(sessions: Any, emit: EventFn, now: datetime | None = None) -> bool:
+    """Turn burn mode off once its window has passed (one «done» message)."""
+    now = now or datetime.now(UTC)
+    end = until(sessions)
+    if end and datetime(1970, 1, 2, tzinfo=UTC) < end <= now:
+        stop(sessions)
+        emit("burn_done", reason="window")
+        return True
+    return False

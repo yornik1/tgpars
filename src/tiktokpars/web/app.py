@@ -37,7 +37,7 @@ from ..db.models import (
     WatchedChannel,
     iso_utc,
 )
-from ..distill import feed, queue
+from ..distill import burn, feed, queue
 from ..distill import settings as cfg
 from ..distill.profile import read_profile, write_profile
 from ..distill.prompts import CATEGORY_LABELS
@@ -281,9 +281,22 @@ class ProfileBody(BaseModel):
     text: str
 
 
+def _event_sender(store: Store) -> Any:
+    from ..distill.notify import make_event_handler
+
+    return make_event_handler(store)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     store = Store(settings)
+    _sender: dict[str, Any] = {}
+
+    def events() -> Any:
+        """Telegram notifier, built on first use (reads TG_* from the settings)."""
+        if "fn" not in _sender:
+            _sender["fn"] = _event_sender(store)
+        return _sender["fn"]
     jobs = Jobs()
     app = FastAPI(title="tiktokpars", docs_url="/api/docs", redoc_url=None)
 
@@ -666,7 +679,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             quota = quota_json(session)
             watched = session.scalar(select(func.count()).select_from(WatchedChannel))
         return {"counts": queue.counts(sessions), "quota": quota, "watched": watched,
-                **worker_json(sessions)}
+                "burn": burn.status(sessions), **worker_json(sessions)}
+
+    @app.post("/api/burn/start")
+    def burn_start() -> dict[str, Any]:
+        state = burn.start(sessions)
+        events()("burn_started", until=state["until"], cap=state["cap"])
+        return state
+
+    @app.post("/api/burn/stop")
+    def burn_stop() -> dict[str, Any]:
+        was_on = burn.is_active(sessions)
+        burn.stop(sessions)
+        if was_on:
+            events()("burn_done", reason="manual")
+        return burn.status(sessions)
 
     return app
 

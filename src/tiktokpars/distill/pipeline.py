@@ -51,9 +51,10 @@ from ..db.models import (
 )
 from ..media import TooLongForWhisper
 from ..targets import Channel
-from . import dedup, poc, queue
+from . import burn, dedup, poc, queue
 from . import settings as cfg
 from .llm import extract_json, run_claude
+from .notify import error_kind
 from .profile import compact_profile
 from .prompts import (
     CATEGORIES,
@@ -488,6 +489,7 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
     if not res.ok:
         raise _llm_failed(res)
     data = res.data or {}
+    burn_on = burn.is_active(sessions)
 
     def write(session: Session) -> None:
         _upsert_analysis(
@@ -497,6 +499,10 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
         if _has_feedback(session, item.video_id, "poc"):
             # 🧪 pressed before the dig existed: build the prototype now.
             queue.enqueue_in(session, item.video_id, "poc", bypass_limit=True)
+        elif data.get("poc_worth") and burn_on:
+            # «🔥 Жечь»: the dig says a prototype is worth it -> build it unasked.
+            queue.enqueue_in(session, item.video_id, "poc", bypass_limit=True,
+                             priority=burn.BURN_PRIORITY)
 
     if _complete(sessions, item, write):
         pipe.emit("dig_ready", video_id=item.video_id, headline=headline,
@@ -593,7 +599,7 @@ class Pipeline:
         """Defer the item to the next local midnight when the stage's daily
         ceiling is reached (⭐/🧪 items bypass it). True when deferred."""
         limit = cfg.get(self.store.sessions, f"limit_{stage}")
-        if item.bypass_limit or not limit:
+        if item.bypass_limit or not limit or burn.is_active(self.store.sessions):
             return False
         if calls_today(self.store.sessions, stage) < limit:
             return False
@@ -636,6 +642,9 @@ class Pipeline:
                       item.stage, lane, self.system_pause, exc)
             self.emit("system_error", stage=item.stage, lane=lane, video_id=item.video_id,
                       error=str(exc))
+            if burn.is_active(sessions) and error_kind(str(exc)) == "rate":
+                burn.stop(sessions)
+                self.emit("burn_done", reason="limit")
         except Exception as exc:  # noqa: BLE001 - an item's failure must not kill the lane
             error = f"{type(exc).__name__}: {exc}"
             log.warning("%s %s failed: %s", item.stage, item.video_id, error)
@@ -699,6 +708,13 @@ class Pipeline:
                 discover(self.store, retry_after=self._discover_retry)
             except Exception as exc:  # noqa: BLE001 - keep the daemon alive
                 log.error("discover failed: %s", exc)
+            try:
+                if not burn.expire(self.store.sessions, self.emit):
+                    state = burn.tick(self.store, self.emit)
+                    if state != "off":
+                        log.info("burn: %s", state)
+            except Exception as exc:  # noqa: BLE001 - keep the daemon alive
+                log.error("burn tick failed: %s", exc)
             self.stop.wait(self.discover_every)
 
     # -- one synchronous pass

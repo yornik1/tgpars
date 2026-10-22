@@ -135,3 +135,13 @@ def test_system_errors_deduplicated_by_kind_not_text(sent):
     assert not n.on_event("system_error", lane="opus", error="API 429 req_xyz rate limit", now=NOW)
     assert n.on_event("system_error", lane="opus", error="Not logged in · Please run /login", now=NOW)
     assert len(box) == 2
+
+
+def test_burn_messages(sent):
+    n, box = sent
+    until = (NOW + timedelta(hours=2)).isoformat()
+    assert n.on_event("burn_started", until=until, cap=1.0, now=NOW)
+    assert not n.on_event("burn_started", until=until, cap=1.0, now=NOW)
+    assert n.on_event("burn_done", reason="cap", now=NOW)
+    assert "включён" in box[0] and "100%" in box[0]
+    assert "окно заполнено" in box[1]

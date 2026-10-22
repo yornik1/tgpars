@@ -171,6 +171,17 @@ class Notifications:
             url = data.get("url") or ""
             text = f"🔎 Раскопка готова: {headline}\n\n{verdict[:1500]}\n\n{url}".strip()
             return self._once(f"dig:{video_id}", text)
+        if kind == "burn_started":
+            until = data.get("until") or ""
+            return self._once(f"burn:start:{until}", (
+                f"🔥 Режим «жечь» включён до {_local(datetime.fromisoformat(until)) if until else '?'}"
+                f" или до {float(data.get('cap') or 1):.0%} 5-часового окна: раскопки Opus, "
+                "старые видео каналов и прототипы без лимитов."))
+        if kind == "burn_done":
+            reason = {"cap": "окно заполнено до порога", "limit": "подписка упёрлась в лимит",
+                      "window": "окно сбросилось", "manual": "остановлено вручную"}.get(
+                          data.get("reason"), data.get("reason") or "")
+            return self._once(f"burn:done:{hour}", f"🧯 Режим «жечь» выключен: {reason}.")
         if kind == "poc_ready":
             video_id = data.get("video_id", "?")
             text = (f"🧪 Прототип готов: {data.get('headline') or ''}\n"
