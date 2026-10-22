@@ -180,6 +180,8 @@ class PipelineItem(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     bypass_limit: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Status before «удалить», so «вернуть» does not redo finished work.
+    prev_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     priority: Mapped[int] = mapped_column(Integer, default=0)
     # Error text or a human reason ("дневной лимит", "короткий текст").
     error: Mapped[str | None] = mapped_column(Text, nullable=True)

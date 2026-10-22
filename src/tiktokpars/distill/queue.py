@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Engine, func, select, update
+from sqlalchemy import Engine, delete, func, select, update
 from sqlalchemy.orm import Session
 
 from ..db.models import PipelineItem
@@ -232,12 +232,12 @@ def defer(sessions: Sessions, item_id: int, until: datetime, reason: str) -> boo
 
 
 def remove_video(sessions: Sessions, video_id: str) -> int:
-    """🗑: every stage of the video -> ``removed``, whatever its status."""
+    """🗑: every stage of the video -> ``removed``, remembering the old status."""
     with sessions() as session:
         result = session.execute(
             update(PipelineItem)
-            .where(PipelineItem.video_id == video_id)
-            .values(status="removed", updated_at=_utc())
+            .where(PipelineItem.video_id == video_id, PipelineItem.status != "removed")
+            .values(prev_status=PipelineItem.status, status="removed", updated_at=_utc())
             .execution_options(**_NO_SYNC)
         )
         session.commit()
@@ -245,9 +245,31 @@ def remove_video(sessions: Sessions, video_id: str) -> int:
 
 
 def restore(sessions: Sessions, item_id: int) -> bool:
-    """«Вернуть»: removed -> queued with a fresh attempt count."""
-    return _set_status(sessions, item_id, "removed", status="queued", attempts=0,
-                       next_attempt_at=None, error=None)
+    """«Вернуть»: undo the removal of the item's whole video.
+
+    Finished stages (done / skipped) come back as they were -- no tokens are
+    spent twice; unfinished ones are queued again with a fresh attempt count.
+    The 🗑 mark is dropped so the card shows in the feed again.
+    """
+    from ..db.models import Feedback  # local: keeps the queue module's imports minimal
+
+    with sessions() as session:
+        item = session.get(PipelineItem, item_id)
+        if item is None or item.status != "removed":
+            return False
+        now = _utc()
+        for row in session.scalars(select(PipelineItem).where(
+                PipelineItem.video_id == item.video_id, PipelineItem.status == "removed")):
+            if row.prev_status in ("done", "skipped"):
+                row.status = row.prev_status
+            else:
+                row.status, row.attempts, row.next_attempt_at, row.error = "queued", 0, None, None
+            row.prev_status = None
+            row.updated_at = now
+        session.execute(
+            delete(Feedback).where(Feedback.video_id == item.video_id, Feedback.kind == "trash"))
+        session.commit()
+        return True
 
 
 def retry(sessions: Sessions, item_id: int) -> bool:

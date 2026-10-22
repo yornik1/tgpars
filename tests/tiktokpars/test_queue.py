@@ -281,3 +281,27 @@ def test_delete_channel_drops_watched_row(store):
             .where(PipelineItem.stage == "transcribe")).all())
     assert watched == [("youtube", "demo")]
     assert statuses == {"v1": "removed", "y1": "queued"}
+
+
+def test_restore_brings_back_whole_video_without_redoing_work(store):
+    from tiktokpars.db.models import Feedback
+
+    s = store.sessions
+    for stage in ("transcribe", "triage", "distill", "dig"):
+        queue.enqueue(s, "rv", stage)
+    for stage in ("transcribe", "distill"):
+        queue.finish(s, queue.claim(s, stage).id, "done")
+    queue.finish(s, queue.claim(s, "triage").id, "skipped", "короткий текст")
+    with s() as session:
+        session.add(Feedback(video_id="rv", kind="trash"))
+        session.commit()
+    assert queue.remove_video(s, "rv") == 4
+    assert queue.remove_video(s, "rv") == 0  # already removed: prev status kept
+
+    dig_id = next(i.id for i in queue.list_items(s) if i.stage == "dig")
+    assert queue.restore(s, dig_id)
+    status = {i.stage: i.status for i in queue.list_items(s)}
+    assert status == {"transcribe": "done", "triage": "skipped", "distill": "done", "dig": "queued"}
+    with s() as session:
+        assert session.query(Feedback).filter_by(video_id="rv").count() == 0
+    assert not queue.restore(s, dig_id)

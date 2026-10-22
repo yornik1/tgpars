@@ -48,6 +48,10 @@ def init_db(engine: Engine) -> None:
             conn.execute(text(
                 "CREATE INDEX IF NOT EXISTS ix_videos_platform_username ON videos (platform, username)"
             ))
+            # Columns added after the table was first created (create_all skips them).
+            cols = {r[1] for r in conn.execute(text("PRAGMA table_info(pipeline_items)"))}
+            if "prev_status" not in cols:
+                conn.execute(text("ALTER TABLE pipeline_items ADD COLUMN prev_status VARCHAR(16)"))
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
