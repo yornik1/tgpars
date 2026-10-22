@@ -17,7 +17,15 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db.models import Analysis, Feedback, LLMCall, PipelineItem, QuotaSnapshot, Video
+from ..db.models import (
+    Analysis,
+    Feedback,
+    LLMCall,
+    PipelineItem,
+    QuotaSnapshot,
+    Video,
+    iso_utc,
+)
 
 
 def _tokens(c: LLMCall) -> int:
@@ -35,12 +43,6 @@ def _add(b: dict[str, float], c: LLMCall) -> None:
     b["errors"] += 0 if c.ok else 1
 
 
-def _iso(dt: datetime | None) -> str | None:
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt.isoformat()
 
 
 def wasted_video_ids(session: Session) -> set[str]:
@@ -109,9 +111,9 @@ def usage_report(session: Session, days: int = 7, now: datetime | None = None) -
     quota = None
     if snap is not None:
         quota = {
-            "ts": _iso(snap.ts), "five_hour": snap.five_hour, "seven_day": snap.seven_day,
-            "five_hour_resets_at": _iso(snap.five_hour_resets_at),
-            "seven_day_resets_at": _iso(snap.seven_day_resets_at),
+            "ts": iso_utc(snap.ts), "five_hour": snap.five_hour, "seven_day": snap.seven_day,
+            "five_hour_resets_at": iso_utc(snap.five_hour_resets_at),
+            "seven_day_resets_at": iso_utc(snap.seven_day_resets_at),
         }
 
     def rows(d: dict[str, dict[str, float]], key: str) -> list[dict[str, Any]]:

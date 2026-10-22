@@ -28,7 +28,15 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ..config import Settings, load_settings
-from ..db.models import Account, Analysis, PipelineItem, QuotaSnapshot, Video, WatchedChannel
+from ..db.models import (
+    Account,
+    Analysis,
+    PipelineItem,
+    QuotaSnapshot,
+    Video,
+    WatchedChannel,
+    iso_utc,
+)
 from ..distill import feed, queue
 from ..distill import settings as cfg
 from ..distill.profile import read_profile, write_profile
@@ -186,12 +194,6 @@ PROFILE_MAX_CHARS = 20_000
 UNDO_KINDS = ("up", "down", "star")
 
 
-def _iso(dt: Any) -> str | None:
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt.isoformat()
 
 
 def quota_json(session: Session) -> dict[str, Any] | None:
@@ -199,16 +201,16 @@ def quota_json(session: Session) -> dict[str, Any] | None:
     if snap is None:
         return None
     return {
-        "ts": _iso(snap.ts), "five_hour": snap.five_hour, "seven_day": snap.seven_day,
-        "five_hour_resets_at": _iso(snap.five_hour_resets_at),
-        "seven_day_resets_at": _iso(snap.seven_day_resets_at),
+        "ts": iso_utc(snap.ts), "five_hour": snap.five_hour, "seven_day": snap.seven_day,
+        "five_hour_resets_at": iso_utc(snap.five_hour_resets_at),
+        "seven_day_resets_at": iso_utc(snap.seven_day_resets_at),
     }
 
 
 def worker_json(sessions: Any) -> dict[str, Any]:
     beat = cfg.get_time(sessions, cfg.HEARTBEAT)
     age = None if beat is None else round((datetime.now(UTC) - beat).total_seconds(), 1)
-    return {"heartbeat": _iso(beat), "heartbeat_age_s": age,
+    return {"heartbeat": iso_utc(beat), "heartbeat_age_s": age,
             "worker_alive": age is not None and age < WORKER_ALIVE_S}
 
 
@@ -216,7 +218,7 @@ def item_json(item: PipelineItem, video: Video | None, headline: str | None) -> 
     return {
         "id": item.id, "video_id": item.video_id, "stage": item.stage, "status": item.status,
         "attempts": item.attempts, "error": item.error,
-        "next_attempt_at": _iso(item.next_attempt_at), "updated_at": _iso(item.updated_at),
+        "next_attempt_at": iso_utc(item.next_attempt_at), "updated_at": iso_utc(item.updated_at),
         "priority": item.priority, "bypass_limit": bool(item.bypass_limit),
         "title": (video.title or (video.description or "")[:120]) if video else None,
         "headline": headline,
@@ -591,8 +593,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ).all())
             return [{
                 "id": w.id, "platform": w.platform, "username": w.username,
-                "label": f"{w.platform}:@{w.username}", "added_at": _iso(w.added_at),
-                "backlog_n": w.backlog_n, "last_discover_at": _iso(w.last_discover_at),
+                "label": f"{w.platform}:@{w.username}", "added_at": iso_utc(w.added_at),
+                "backlog_n": w.backlog_n, "last_discover_at": iso_utc(w.last_discover_at),
                 "cards": cards.get(f"{w.platform}:{w.username}", 0),
                 "in_queue": queued.get(f"{w.platform}:{w.username}", 0),
             } for w in rows]

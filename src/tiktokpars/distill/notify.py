@@ -74,15 +74,19 @@ class Notifications:
     def enabled(self) -> bool:
         return self.send is not None
 
-    def _once(self, key: str, text: str) -> bool:
-        """Send ``text`` unless ``key`` was already sent. Returns True if sent now."""
-        if self.send is None:
-            return False
+    def _mark(self, key: str) -> bool:
+        """Record ``key`` as sent; False when it already was (atomic via the PK)."""
         try:
             with self.sessions() as session:
                 session.execute(insert(NotifyLog).values(key=key[:128]))
                 session.commit()
         except IntegrityError:
+            return False
+        return True
+
+    def _once(self, key: str, text: str) -> bool:
+        """Send ``text`` unless ``key`` was already sent. Returns True if sent now."""
+        if self.send is None or not self._mark(key):
             return False
         ok = self.send(text)
         if not ok:
@@ -99,19 +103,18 @@ class Notifications:
         if five is not None:
             crossed = [t for t in FIVE_HOUR_THRESHOLDS if five >= t]
             if crossed:
-                top = max(crossed)
+                window = _hour(snap.five_hour_resets_at)
                 # Mark lower thresholds too, so a jump 50% -> 95% sends one message.
-                for t in crossed:
-                    key = f"quota:5h:{_hour(snap.five_hour_resets_at)}:{int(t * 100)}"
-                    text = (
-                        f"⚠️ Квота Claude: 5-часовое окно заполнено на {five:.0%} "
-                        f"(сброс {_local(snap.five_hour_resets_at)}). Фон продолжает работать — "
-                        "если нужна квота для своей работы, удалите лишнее из очередей."
-                    )
-                    if t == top and self._once(key, text):
-                        sent.append(key)
-                    elif t != top:
-                        self._mark(key)
+                for t in crossed[:-1]:
+                    self._mark(f"quota:5h:{window}:{int(t * 100)}")
+                key = f"quota:5h:{window}:{int(crossed[-1] * 100)}"
+                text = (
+                    f"⚠️ Квота Claude: 5-часовое окно заполнено на {five:.0%} "
+                    f"(сброс {_local(snap.five_hour_resets_at)}). Фон продолжает работать — "
+                    "если нужна квота для своей работы, удалите лишнее из очередей."
+                )
+                if self._once(key, text):
+                    sent.append(key)
         if week is not None:
             for t in SEVEN_DAY_THRESHOLDS:
                 if week >= t:
@@ -136,14 +139,6 @@ class Notifications:
                     if self._once(key, text):
                         sent.append(key)
         return sent
-
-    def _mark(self, key: str) -> None:
-        try:
-            with self.sessions() as session:
-                session.execute(insert(NotifyLog).values(key=key[:128]))
-                session.commit()
-        except IntegrityError:
-            pass
 
     # --- pipeline events --------------------------------------------------------
 

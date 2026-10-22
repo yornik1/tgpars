@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import Engine, delete, func, select, update
 from sqlalchemy.orm import Session
 
-from ..db.models import PipelineItem
+from ..db.models import PipelineItem, as_utc
 
 STAGES = ("transcribe", "triage", "distill", "dig", "poc")
 STATUSES = ("queued", "running", "done", "error", "removed", "skipped")
@@ -34,12 +34,8 @@ _NO_SYNC = {"synchronize_session": False}
 
 
 def _utc(value: datetime | None = None) -> datetime:
-    """Aware UTC datetime; a naive value is taken as UTC already."""
-    if value is None:
-        return datetime.now(UTC)
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
+    """Aware UTC datetime (now when ``value`` is None)."""
+    return as_utc(value) if value is not None else datetime.now(UTC)
 
 
 def _check_stage(stage: str) -> None:

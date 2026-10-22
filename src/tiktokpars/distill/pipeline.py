@@ -40,7 +40,15 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from .. import service
-from ..db.models import Analysis, Feedback, LLMCall, PipelineItem, Video, WatchedChannel
+from ..db.models import (
+    Analysis,
+    Feedback,
+    LLMCall,
+    PipelineItem,
+    Video,
+    WatchedChannel,
+    as_utc,
+)
 from ..media import TooLongForWhisper
 from ..targets import Channel
 from . import dedup, poc, queue
@@ -99,10 +107,6 @@ def log_event(kind: str, **data: Any) -> None:
     log.warning("event %s %s", kind, json.dumps(data, ensure_ascii=False, default=str))
 
 
-def _utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def local_midnight(day: date) -> datetime:
@@ -267,9 +271,9 @@ def _channel_videos(session: Session, wc: WatchedChannel) -> list[Video]:
     big = 1 << 30
     if wc.platform == "youtube":
         videos.sort(key=lambda v: (v.channel_index if v.channel_index is not None else big,
-                                   -(_utc(v.posted_at) or far).timestamp()))
+                                   -(as_utc(v.posted_at) or far).timestamp()))
     else:
-        videos.sort(key=lambda v: (-(_utc(v.posted_at) or far).timestamp() if v.posted_at
+        videos.sort(key=lambda v: (-(as_utc(v.posted_at) or far).timestamp() if v.posted_at
                                    else float("inf"),
                                    v.channel_index if v.channel_index is not None else big))
     return videos
@@ -278,11 +282,11 @@ def _channel_videos(session: Session, wc: WatchedChannel) -> list[Video]:
 def _is_new(video: Video, wc: WatchedChannel) -> bool:
     """The «new video» rule (not ``is_new``: a video collected by the web button
     before the daemon saw it still counts)."""
-    added = _utc(wc.added_at)
-    if _utc(video.first_seen_at) < added:
+    added = as_utc(wc.added_at)
+    if as_utc(video.first_seen_at) < added:
         return False
     if video.posted_at is not None:
-        return _utc(video.posted_at) >= added - FRESH_WINDOW
+        return as_utc(video.posted_at) >= added - FRESH_WINDOW
     return video.channel_index is not None and video.channel_index < wc.backlog_n
 
 
@@ -325,11 +329,11 @@ def discover(
     or «Текст по ссылке» are never listed. ``retry_after`` (kept by the daemon)
     stops a failing first listing from being retried every minute.
     """
-    now = _utc(now) or datetime.now(UTC)
+    now = as_utc(now) or datetime.now(UTC)
     every = timedelta(minutes=cfg.get(store.sessions, "discover_every_min"))
     retry_after = {} if retry_after is None else retry_after
     with store.sessions() as session:
-        channels = [(wc.id, wc.platform, wc.username, wc.backlog_n, _utc(wc.last_discover_at))
+        channels = [(wc.id, wc.platform, wc.username, wc.backlog_n, as_utc(wc.last_discover_at))
                     for wc in session.scalars(select(WatchedChannel).order_by(WatchedChannel.id))]
     summary = {"channels": 0, "queued": 0, "failed": 0}
     for wc_id, platform, username, backlog_n, last in channels:

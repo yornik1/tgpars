@@ -29,7 +29,7 @@ from typing import Protocol
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db.models import Analysis
+from ..db.models import Analysis, as_utc
 
 log = logging.getLogger("tiktokpars.distill.dedup")
 
@@ -150,8 +150,6 @@ def normalize_headline(text: str | None) -> str:
 # --- clustering ---------------------------------------------------------------
 
 
-def _utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def assign_cluster(
@@ -162,7 +160,7 @@ def assign_cluster(
     now: datetime | None = None,
 ) -> int | None:
     """Embed a distill card and set its ``cluster_id``; returns the cluster id."""
-    now = _utc(now or datetime.now(UTC))
+    now = as_utc(now or datetime.now(UTC))
     with sessions() as session:
         card = session.get(Analysis, analysis_id)
         if card is None:

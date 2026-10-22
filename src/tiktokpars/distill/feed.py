@@ -22,7 +22,7 @@ from typing import Any
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
-from ..db.models import Analysis, Feedback, PipelineItem, ProfileStat, Video
+from ..db.models import Analysis, Feedback, PipelineItem, ProfileStat, Video, as_utc
 from . import queue
 from .prompts import CATEGORY_LABELS
 
@@ -30,14 +30,10 @@ TODAY_WINDOW = timedelta(hours=48)
 KINDS = ("up", "down", "star", "poc", "trash")
 
 
-def _aware(dt: datetime | None) -> datetime | None:
-    if dt is not None and dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt
 
 
 def _video_date(v: Video) -> datetime | None:
-    return _aware(v.posted_at) or _aware(v.first_seen_at)
+    return as_utc(v.posted_at) or as_utc(v.first_seen_at)
 
 
 def _hidden_ids(session: Session) -> set[str]:
