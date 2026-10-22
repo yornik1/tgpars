@@ -159,6 +159,11 @@ class Notifications:
             url = data.get("url") or ""
             text = f"🔎 Раскопка готова: {headline}\n\n{verdict[:1500]}\n\n{url}".strip()
             return self._once(f"dig:{video_id}", text)
+        if kind == "poc_ready":
+            video_id = data.get("video_id", "?")
+            text = (f"🧪 Прототип готов: {data.get('headline') or ''}\n"
+                    f"cd {data.get('path', '')} && python3 server.py")
+            return self._once(f"poc:{video_id}", text)
         return False
 
 

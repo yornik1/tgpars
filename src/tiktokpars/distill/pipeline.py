@@ -43,7 +43,7 @@ from .. import service
 from ..db.models import Analysis, Feedback, LLMCall, PipelineItem, Video, WatchedChannel
 from ..media import TooLongForWhisper
 from ..targets import Channel
-from . import dedup, queue
+from . import dedup, poc, queue
 from . import settings as cfg
 from .llm import run_claude
 from .profile import compact_profile
@@ -51,9 +51,11 @@ from .prompts import (
     CATEGORIES,
     DIG_SYSTEM,
     DISTILL_SYSTEM,
+    POC_SYSTEM,
     TRIAGE_SYSTEM,
     dig_message,
     distill_message,
+    poc_message,
     triage_message,
 )
 
@@ -495,6 +497,43 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
         pipe.emit("dig_ready", video_id=item.video_id, headline=headline,
                   verdict=data.get("verdict"), url=info.get("url"),
                   poc_worth=bool(data.get("poc_worth")))
+
+
+@register("poc")
+def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
+    """Opus writes a prototype into prototypes/NNN-slug/ (Read/Write/Edit only, no Bash)."""
+    sessions = pipe.store.sessions
+    if pipe.over_daily_limit(item, "poc"):
+        return
+    with sessions() as session:
+        cards = {a.kind: a for a in session.scalars(
+            select(Analysis).where(Analysis.video_id == item.video_id))}
+        if "distill" not in cards:
+            raise LookupError(f"video {item.video_id} has no distill card for a PoC")
+        card = json.loads(cards["distill"].json or "{}")
+        dig = json.loads(cards["dig"].json or "{}") if "dig" in cards else {}
+        headline = cards["distill"].headline
+    factory = poc.Factory(pipe.store.settings)
+    claim = factory.claim(item.video_id, headline, pitch=dig.get("poc_brief") or headline or "")
+    claim.folder.mkdir(parents=True, exist_ok=True)
+    factory.mark(claim.slug, "building")
+    res = run_claude(
+        pipe.store, "poc", poc_message(card, dig), system=POC_SYSTEM,
+        video_id=item.video_id, cwd=str(claim.folder),
+    )
+    if not res.ok:
+        raise _llm_failed(res)
+    files = sorted(p.name for p in claim.folder.rglob("*") if p.is_file())
+    result = {**(res.data or {}), "path": str(claim.folder), "slug": claim.slug,
+              "factory_id": claim.id, "files_on_disk": files}
+
+    def write(session: Session) -> None:
+        _upsert_analysis(session, item.video_id, "poc", model="opus",
+                         json=json.dumps(result, ensure_ascii=False), headline=headline)
+
+    if _complete(sessions, item, write):
+        factory.mark(claim.slug, "built" if files else "parked")
+        pipe.emit("poc_ready", video_id=item.video_id, headline=headline, path=str(claim.folder))
 
 
 # --- the runner ---------------------------------------------------------------------

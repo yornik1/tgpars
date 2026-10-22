@@ -50,7 +50,13 @@ if MODE == "pipeline":
     useful = "[[useless]]" not in STDIN
     score = float(m.group(1)) if (m := re.search(r"\[\[score:([\d.]+)\]\]", STDIN)) else 8
     headline = m.group(1) if (m := re.search(r"\[\[headline:([^\]]+)\]\]", STDIN)) else "Идея"
-    if model == "opus" and any("WebSearch" in a for a in sys.argv):
+    if model == "opus" and "--restricted" in sys.argv:
+        # PoC: write the prototype into the working directory like the real model would.
+        (Path.cwd() / "server.py").write_text("print('demo')\n")
+        (Path.cwd() / "README.md").write_text("# demo\n")
+        card = {"files": ["server.py", "README.md"], "run": "python3 server.py",
+                "summary": "демо", "next": "доделать"}
+    elif model == "opus" and any("WebSearch" in a for a in sys.argv):
         card = {"verdict": "Проверено: инструмент существует", "claims_checked": [],
                 "scam_risk": "low", "links": [], "poc_worth": "[[poc]]" in STDIN,
                 "poc_brief": "собрать демо" if "[[poc]]" in STDIN else ""}

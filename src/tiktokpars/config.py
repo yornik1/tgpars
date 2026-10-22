@@ -90,11 +90,17 @@ class Settings(BaseSettings):
         str(Path.home() / "Library/Caches/tiktokpars/llm-cwd"), alias="TT_LLM_CWD"
     )
 
+    # PoC stage: the burn skill's prototype factory (registry script + folder).
+    factory_script: str = Field(
+        str(Path.home() / ".claude/skills/burn/factory_db.py"), alias="TT_FACTORY_SCRIPT"
+    )
+    prototypes_dir: str = Field("prototypes", alias="TT_PROTOTYPES_DIR")
+
     # Telegram alerts of the pipeline (same bot variables as tgpars). Empty = silent.
     tg_bot_token: str = Field("", alias="TG_BOT_TOKEN")
     tg_alert_chat_id: str = Field("", alias="TG_ALERT_CHAT_ID")
 
-    @field_validator("data_dir", "cookies_file", "whisper_script", "llm_cwd")
+    @field_validator("data_dir", "cookies_file", "whisper_script", "llm_cwd", "prototypes_dir")
     @classmethod
     def _resolve_path(cls, value: str) -> str:
         return _under_root(value) if value else value

@@ -54,3 +54,6 @@ rag_pending.jsonl
 rag_vectors.npz
 *.npz
 exports/
+
+# PoC prototypes built by the video pipeline / burn factory
+prototypes/

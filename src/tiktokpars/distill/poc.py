@@ -1,0 +1,103 @@
+"""PoC stage: a small local prototype built by Opus, only after the 🧪 button.
+
+Prototypes live in the burn skill's factory (``prototypes/NNN-slug/`` plus the
+``prototypes/factory.db`` registry, driven by ``factory_db.py``), so the burn
+factory and this pipeline never build into the same folder. The model gets
+Read/Write/Edit inside that folder only (``--restricted``) and no Bash: the
+person starts the prototype themselves.
+
+Idempotent: the registry genre is ``tt-<video_id>``, so a second 🧪 or a restart
+after a successful claim reuses the same folder instead of failing.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..config import Settings
+
+MAX_SLUG_TRIES = 9
+
+
+@dataclass
+class Claim:
+    id: int
+    slug: str
+    folder: Path
+
+
+class FactoryError(RuntimeError):
+    pass
+
+
+def slugify(headline: str | None, video_id: str) -> str:
+    """Latin words of the headline (tool names usually are) + the video id tail."""
+    words = re.findall(r"[a-z0-9]+", (headline or "").lower())
+    base = "-".join(words)[:28].strip("-") or "idea"
+    return f"{base}-{video_id[-6:]}"
+
+
+class Factory:
+    """Thin wrapper over the burn skill's ``factory_db.py`` CLI."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.script = settings.factory_script
+        self.root = Path(settings.prototypes_dir)
+        self.db = self.root / "factory.db"
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        if not Path(self.script).exists():
+            raise FactoryError(f"нет factory_db.py: {self.script}")
+        self.root.mkdir(parents=True, exist_ok=True)
+        return subprocess.run(
+            [sys.executable, self.script, "--db", str(self.db), *args],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+
+    def _folder(self, pid: int, slug: str) -> Path:
+        return self.root / f"{pid:03d}-{slug}"
+
+    def find(self, genre: str) -> Claim | None:
+        res = self._run("list")
+        if res.returncode != 0:
+            raise FactoryError(res.stderr.strip() or "factory list failed")
+        for row in json.loads(res.stdout or "[]"):
+            if row.get("genre") == genre:
+                return Claim(row["id"], row["slug"], self._folder(row["id"], row["slug"]))
+        return None
+
+    def claim(self, video_id: str, headline: str | None, pitch: str = "") -> Claim:
+        """Existing claim for this video, or a new one (slug suffix on a collision)."""
+        init = self._run("init")
+        if init.returncode != 0:
+            raise FactoryError(init.stderr.strip() or "factory init failed")
+        genre = f"tt-{video_id}"
+        found = self.find(genre)
+        if found is not None:
+            return found
+        base = slugify(headline, video_id)
+        for n in range(1, MAX_SLUG_TRIES + 1):
+            slug = base if n == 1 else f"{base}-{n}"
+            res = self._run("claim", "--slug", slug, "--genre", genre, "--lane", "tiktokpars",
+                            "--window", "tiktokpars", "--pitch", pitch[:200])
+            if res.returncode == 0:
+                m = re.search(r"CLAIMED (\d+)-", res.stdout)
+                if not m:
+                    raise FactoryError(f"unexpected claim output: {res.stdout!r}")
+                return Claim(int(m.group(1)), slug, self._folder(int(m.group(1)), slug))
+            if "REJECT: genre" in res.stderr:
+                # Someone (a parallel run) claimed this video meanwhile: reuse it.
+                found = self.find(genre)
+                if found is not None:
+                    return found
+            if "REJECT: slug" not in res.stderr:
+                raise FactoryError(res.stderr.strip() or f"claim failed ({res.returncode})")
+        raise FactoryError(f"no free slug for {base}")
+
+    def mark(self, slug: str, status: str) -> None:
+        self._run("mark", "--slug", slug, "--status", status)
