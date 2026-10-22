@@ -10,7 +10,7 @@ text swapped. FAKE_CLAUDE_MODE picks the behaviour:
   sleep          never answers (pid written to FAKE_CLAUDE_DIR/pid)
   nologin        is_error result "Not logged in · Please run /login", exit 1
   badflag        "error: unknown option '--frobnicate'" on stderr, exit 1
-  pipeline       a valid triage (haiku) or distill (sonnet) answer, steered by
+  pipeline       a valid triage (haiku), distill (sonnet) or dig (opus + WebSearch) answer, steered by
                  markers in stdin: [[useless]] -> useful=false, [[score:N]],
                  [[headline:TEXT]]
 
@@ -50,7 +50,11 @@ if MODE == "pipeline":
     useful = "[[useless]]" not in STDIN
     score = float(m.group(1)) if (m := re.search(r"\[\[score:([\d.]+)\]\]", STDIN)) else 8
     headline = m.group(1) if (m := re.search(r"\[\[headline:([^\]]+)\]\]", STDIN)) else "Идея"
-    if model == "haiku":
+    if model == "opus" and any("WebSearch" in a for a in sys.argv):
+        card = {"verdict": "Проверено: инструмент существует", "claims_checked": [],
+                "scam_risk": "low", "links": [], "poc_worth": "[[poc]]" in STDIN,
+                "poc_brief": "собрать демо" if "[[poc]]" in STDIN else ""}
+    elif model == "haiku":
         card = {"useful": useful, "category": "ai_tools", "one_line": headline, "reason": "тест"}
     else:
         card = {"useful": useful, "category": "ai_tools", "headline": headline,

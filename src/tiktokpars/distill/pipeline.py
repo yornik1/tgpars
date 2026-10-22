@@ -47,7 +47,15 @@ from . import dedup, queue
 from . import settings as cfg
 from .llm import run_claude
 from .profile import compact_profile
-from .prompts import CATEGORIES, DISTILL_SYSTEM, TRIAGE_SYSTEM, distill_message, triage_message
+from .prompts import (
+    CATEGORIES,
+    DIG_SYSTEM,
+    DISTILL_SYSTEM,
+    TRIAGE_SYSTEM,
+    dig_message,
+    distill_message,
+    triage_message,
+)
 
 log = logging.getLogger("tiktokpars.distill.pipeline")
 
@@ -450,6 +458,45 @@ def handle_distill(pipe: Pipeline, item: PipelineItem) -> None:
               useful=useful, cluster_id=cluster_id)
 
 
+@register("dig")
+def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
+    """Opus with WebSearch/WebFetch checks the card: claims, scam risk, repos, PoC idea."""
+    sessions = pipe.store.sessions
+    if pipe.over_daily_limit(item, "dig"):
+        return
+    with sessions() as session:
+        video = session.get(Video, item.video_id)
+        card = session.scalar(select(Analysis).where(
+            Analysis.video_id == item.video_id, Analysis.kind == "distill"))
+        if video is None or card is None:
+            raise LookupError(f"video {item.video_id} has no distill card to dig")
+        info = _video_dict(video)
+        profile = compact_profile(pipe.store.settings.data_dir, session)
+        card_data = json.loads(card.json or "{}")
+        headline = card.headline
+    res = run_claude(
+        pipe.store, "dig", dig_message(info, card_data, profile),
+        system=DIG_SYSTEM, video_id=item.video_id,
+    )
+    if not res.ok:
+        raise _llm_failed(res)
+    data = res.data or {}
+
+    def write(session: Session) -> None:
+        _upsert_analysis(
+            session, item.video_id, "dig", model="opus",
+            json=json.dumps(data, ensure_ascii=False), headline=headline,
+        )
+        if _has_feedback(session, item.video_id, "poc"):
+            # 🧪 pressed before the dig existed: build the prototype now.
+            queue.enqueue_in(session, item.video_id, "poc", bypass_limit=True)
+
+    if _complete(sessions, item, write):
+        pipe.emit("dig_ready", video_id=item.video_id, headline=headline,
+                  verdict=data.get("verdict"), url=info.get("url"),
+                  poc_worth=bool(data.get("poc_worth")))
+
+
 # --- the runner ---------------------------------------------------------------------
 
 
@@ -533,6 +580,7 @@ class Pipeline:
             return
         try:
             handler(self, item)
+            self.emit("item_processed", stage=item.stage, video_id=item.video_id)
         except SystemFailure as exc:
             lane = STAGE_LANE.get(item.stage, item.stage)
             queue.fail(sessions, item.id, str(exc), system=True)

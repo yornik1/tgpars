@@ -30,6 +30,7 @@ from ..config import PROJECT_ROOT, load_settings
 from ..db.models import LLMCall, QuotaSnapshot, Video, WatchedChannel
 from ..distill import pipeline, queue
 from ..distill import settings as cfg
+from ..distill.notify import make_event_handler
 from ..media import video_info
 from ..service import Store, _store_single_video
 from ..targets import parse_channel, parse_video
@@ -218,9 +219,10 @@ def main(argv: list[str] | None = None) -> int:
 
     store = Store(settings)
     if args.cmd == "daemon":
-        return pipeline.run_daemon(store)
+        return pipeline.run_daemon(store, on_event=make_event_handler(store))
     if args.cmd == "run":
-        done = pipeline.run_once(store, max_per_stage=args.max, stages=args.stage)
+        done = pipeline.run_once(store, max_per_stage=args.max, stages=args.stage,
+                                 on_event=make_event_handler(store))
         if done is not None:
             print(json.dumps({"processed": done}, ensure_ascii=False))
         return 0

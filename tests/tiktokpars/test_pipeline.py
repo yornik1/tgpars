@@ -262,7 +262,8 @@ def test_run_once_short_text_skips_triage_and_queues_dig(env):
     queue.enqueue(store.sessions, "s2", "transcribe")
     events = []
 
-    done = pipeline.run_once(store, on_event=lambda kind, **d: events.append((kind, d)),
+    done = pipeline.run_once(store, stages=("transcribe", "triage", "distill"),
+                             on_event=lambda kind, **d: events.append((kind, d)),
                              embedder=FakeEmbedder())
     assert done["transcribe"] == 2 and done["distill"] == 2
 
@@ -294,9 +295,85 @@ def test_star_before_card_digs_regardless_of_score(env):
         session.add(Feedback(video_id="st", kind="star"))
         session.commit()
     queue.enqueue(store.sessions, "st", "transcribe")
-    pipeline.run_once(store, embedder=FakeEmbedder())
+    pipeline.run_once(store, stages=("transcribe", "triage", "distill"), embedder=FakeEmbedder())
     dig = _items(store)[("st", "dig")]
     assert dig.status == "queued" and dig.bypass_limit
+
+
+def _distill_card(store, video_id, headline="Cursor за вечер", score=8.0):
+    with store.sessions() as session:
+        session.add(Analysis(video_id=video_id, kind="distill", model="sonnet", useful=True,
+                             json=json.dumps({"headline": headline, "theses": ["т"]}),
+                             category="ai_tools", score=score, headline=headline))
+        session.commit()
+
+
+def test_dig_stores_report_and_emits_ready(env):
+    store = env.store
+    _add_video(store, "dg")
+    _distill_card(store, "dg")
+    queue.enqueue(store.sessions, "dg", "dig")
+    events = []
+    done = pipeline.run_once(store, stages=("dig",),
+                             on_event=lambda kind, **d: events.append((kind, d)))
+    assert done["dig"] == 1
+    assert _items(store)[("dg", "dig")].status == "done"
+    report = _analysis(store, "dg", "dig")
+    assert report.model == "opus" and json.loads(report.json)["scam_risk"] == "low"
+    ready = [d for k, d in events if k == "dig_ready"]
+    assert ready and ready[0]["headline"] == "Cursor за вечер" and ready[0]["verdict"]
+    # The call went with web tools and no Bash.
+    argv = json.loads(max(env.dump.glob("call-*.json")).read_text())["argv"]
+    assert "WebSearch,WebFetch" in argv and not any("Bash" in a for a in argv)
+    with store.sessions() as session:
+        assert [c.stage for c in session.scalars(select(LLMCall))] == ["dig"]
+
+
+def test_dig_queues_poc_only_when_button_pressed(env):
+    store = env.store
+    for vid in ("p1", "p2"):
+        _add_video(store, vid)
+        _distill_card(store, vid)
+        queue.enqueue(store.sessions, vid, "dig")
+    with store.sessions() as session:
+        session.add(Feedback(video_id="p1", kind="poc"))
+        session.commit()
+    pipeline.run_once(store, stages=("dig",))
+    items = _items(store)
+    assert items[("p1", "poc")].status == "queued" and items[("p1", "poc")].bypass_limit
+    assert ("p2", "poc") not in items
+
+
+def test_dig_daily_limit_and_star_bypass(env):
+    store = env.store
+    cfg.set_value(store.sessions, "limit_dig", 1)
+    for vid in ("a", "b", "c"):
+        _add_video(store, vid)
+        _distill_card(store, vid)
+    queue.enqueue(store.sessions, "a", "dig")
+    queue.enqueue(store.sessions, "b", "dig")
+    queue.enqueue(store.sessions, "c", "dig", bypass_limit=True)
+    events = []
+    pipeline.run_once(store, stages=("dig",), on_event=lambda kind, **d: events.append(kind))
+    items = _items(store)
+    # The starred dig goes first and ignores the limit, but still counts as a call
+    # of the day: with limit 1 the ordinary digs wait for midnight.
+    assert items[("c", "dig")].status == "done"
+    for vid in ("a", "b"):
+        assert items[(vid, "dig")].status == "queued"
+        assert items[(vid, "dig")].error == pipeline.DAILY_LIMIT_REASON
+        assert items[(vid, "dig")].next_attempt_at is not None
+    assert events.count("daily_limit") == 1
+
+
+def test_dig_without_card_is_an_item_error(env):
+    store = env.store
+    _add_video(store, "nc")
+    queue.enqueue(store.sessions, "nc", "dig")
+    pipeline.run_once(store, stages=("dig",))
+    item = _items(store)[("nc", "dig")]
+    assert item.status == "queued" and "distill card" in (item.error or "")
+    assert _n_calls(env.dump) == 0
 
 
 def test_no_speech_is_skipped(env):
@@ -460,6 +537,8 @@ def test_fast_lane_runs_while_opus_lane_is_busy(env):
 
 def test_opus_lane_idles_without_handlers(env):
     pipe = pipeline.Pipeline(env.store, idle_sleep=0.01)
+    pipe.handlers.pop("dig", None)
+    pipe.handlers.pop("poc", None)
     queue.enqueue(env.store.sessions, "x", "dig")
     thread = threading.Thread(target=pipe.lane_loop, args=("opus",))
     thread.start()
