@@ -974,7 +974,11 @@ function renderStatus() {
       `${p.poc ? ` · ${esc(p.poc)} прототипов` : ""} · окно ${esc(pct(q?.five_hour))}${b.until ? ` (до ${esc(hm(b.until))})` : ""}</span>` +
       `<button class="btn small" id="burn-stop">Стоп</button>`;
   } else {
+    // The numbers come with each background claude call; when the worker has been idle they
+    // can be hours old (your own Claude work fills the window meanwhile), so say how old.
+    const stale = q && q.ts && (Date.now() - new Date(q.ts).getTime()) > 15 * 60 * 1000;
     const quota = q ? `Подписка: окно ${esc(pct(q.five_hour))}${q.five_hour_resets_at ? ` (сброс ${esc(hm(q.five_hour_resets_at))})` : ""} · неделя ${esc(pct(q.seven_day))}`
+      + (stale ? ` <span style="color:var(--muted)">· данные на ${esc(hm(q.ts))}, сейчас может быть больше</span>` : "")
       : "Подписка: данных о квоте ещё нет";
     line2 = `<span class="grow">${quota}</span><button class="btn small fire" id="burn-open" title="Пустить свободную часть 5-часового окна в дело">🔥 Потратить остаток</button>`;
   }
