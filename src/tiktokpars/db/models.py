@@ -14,8 +14,11 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
+    Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -136,3 +139,139 @@ class VideoSnapshot(Base):
     raw_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     video: Mapped[Video] = relationship(back_populates="snapshots")
+
+
+# --- distill pipeline (the "useful video" feed) --------------------------------
+# No foreign keys to ``videos`` on purpose: SQLite does not enforce them here and
+# ``service._forget`` cleans these rows itself (pipeline rows stay as "removed"
+# so a forgotten video is not re-queued by the next discover).
+
+
+class WatchedChannel(Base):
+    """A channel the person put "in the feed" -- the ONLY source for discover."""
+
+    __tablename__ = "watched_channels"
+    __table_args__ = (UniqueConstraint("platform", "username", name="uq_watched_platform_username"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(16))
+    username: Mapped[str] = mapped_column(String(64))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    # How many latest videos to take when the channel is added (and per discover).
+    backlog_n: Mapped[int] = mapped_column(Integer, default=5)
+    last_discover_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PipelineItem(Base):
+    """One video at one stage of the pipeline (a queue row)."""
+
+    __tablename__ = "pipeline_items"
+    __table_args__ = (
+        UniqueConstraint("video_id", "stage", name="uq_pipeline_video_stage"),
+        Index("ix_pipeline_claim", "stage", "status", "next_attempt_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    video_id: Mapped[str] = mapped_column(String(32), index=True)
+    # transcribe | triage | distill | dig | poc
+    stage: Mapped[str] = mapped_column(String(16))
+    # queued | running | done | error | removed | skipped
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bypass_limit: Mapped[bool] = mapped_column(Boolean, default=False)
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+    # Error text or a human reason ("дневной лимит", "короткий текст").
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class Analysis(Base):
+    """LLM output for a video: triage, distill (the card), dig report or PoC result."""
+
+    __tablename__ = "analyses"
+    __table_args__ = (UniqueConstraint("video_id", "kind", name="uq_analysis_video_kind"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    video_id: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # triage | distill | dig | poc
+    model: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    json: Mapped[str] = mapped_column(Text)
+    useful: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    category: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    headline: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cluster_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # float32 bytes
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class LLMCall(Base):
+    """Ledger: exactly one row per ``claude -p`` call, successful or not."""
+
+    __tablename__ = "llm_calls"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    video_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    stage: Mapped[str] = mapped_column(String(16))
+    model: Mapped[str] = mapped_column(String(32))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cache_create: Mapped[int] = mapped_column(Integer, default=0)
+    cache_read: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)  # list-price equivalent
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class QuotaSnapshot(Base):
+    """Subscription usage seen in a call's ``rate_limit_event`` (0..1)."""
+
+    __tablename__ = "quota_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    five_hour: Mapped[float | None] = mapped_column(Float, nullable=True)
+    seven_day: Mapped[float | None] = mapped_column(Float, nullable=True)
+    five_hour_resets_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    seven_day_resets_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Feedback(Base):
+    __tablename__ = "feedback"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    video_id: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(8))  # up | down | star | poc | trash
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class NotifyLog(Base):
+    """Anti-spam: a notification key is sent at most once."""
+
+    __tablename__ = "notify_log"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class PipelineSetting(Base):
+    """Key/value settings and runtime marks (threshold, limits, heartbeat)."""
+
+    __tablename__ = "pipeline_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+
+
+class ProfileStat(Base):
+    """Long-term 👍/👎 signal per card category."""
+
+    __tablename__ = "profile_stats"
+
+    category: Mapped[str] = mapped_column(String(32), primary_key=True)
+    likes: Mapped[int] = mapped_column(Integer, default=0)
+    dislikes: Mapped[int] = mapped_column(Integer, default=0)

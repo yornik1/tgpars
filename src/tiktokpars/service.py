@@ -10,16 +10,17 @@ import logging
 import mimetypes
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from .backends import fetch
 from .backends.ytdlp_backend import ListingError
 from .config import Settings
-from .db.models import Video
+from .db.models import Analysis, Feedback, PipelineItem, Video, WatchedChannel
 from .db.session import create_db_engine, init_db, make_session_factory
 from .media import Transcript, download_video, get_transcript, video_info
 from .records import AccountRecord, channel_of_ytdlp_video, video_from_ytdlp
@@ -252,7 +253,11 @@ def _video_files(video: Video) -> list[Path]:
 
 
 def _forget(store: Store, session: Session, video: Video) -> int:
-    """Delete a video's rows and its local files (only inside the data dir)."""
+    """Delete a video's rows and its local files (only inside the data dir).
+
+    Its cards and feedback go too, but its queue rows stay as ``removed``:
+    otherwise the next discover would see the video again and re-queue it.
+    """
     root = Path(store.settings.data_dir).resolve()
     freed = 0
     for path in _video_files(video):
@@ -262,6 +267,14 @@ def _forget(store: Store, session: Session, video: Video) -> int:
                 path.unlink()
         except OSError as exc:
             log.warning("could not delete %s: %s", path, exc)
+    session.execute(delete(Analysis).where(Analysis.video_id == video.video_id))
+    session.execute(delete(Feedback).where(Feedback.video_id == video.video_id))
+    session.execute(
+        update(PipelineItem)
+        .where(PipelineItem.video_id == video.video_id)
+        .values(status="removed", updated_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
     session.delete(video)
     return freed
 
@@ -280,7 +293,7 @@ def delete_videos(store: Store, video_ids: list[str]) -> dict[str, int]:
 
 
 def delete_channel(store: Store, platform: str, username: str) -> dict[str, int]:
-    """Forget a channel with all its videos and files."""
+    """Forget a channel with all its videos and files (and take it out of the feed)."""
     freed = 0
     with store.sessions() as session:
         videos = session.scalars(
@@ -291,5 +304,8 @@ def delete_channel(store: Store, platform: str, username: str) -> dict[str, int]
         account = get_account(session, platform, username)
         if account is not None:
             session.delete(account)
+        session.execute(delete(WatchedChannel).where(
+            WatchedChannel.platform == platform, WatchedChannel.username == username
+        ))
         session.commit()
     return {"deleted": len(videos), "freed_bytes": freed, "channel": int(account is not None)}
