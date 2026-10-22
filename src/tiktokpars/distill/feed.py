@@ -92,8 +92,11 @@ def card_json(
     }
 
 
-def today(session: Session, *, limit: int = 10, now: datetime | None = None) -> list[dict[str, Any]]:
-    """Best fresh useful cards, one per cluster, at most ``limit``."""
+def today(
+    session: Session, *, limit: int = 10, min_score: float = 0, now: datetime | None = None
+) -> list[dict[str, Any]]:
+    """Best fresh useful cards scored at least ``min_score``, one per cluster, at most
+    ``limit``. Weaker cards stay in the archive."""
     now = now or datetime.now(UTC)
     since = now - TODAY_WINDOW
     hidden = _hidden_ids(session)
@@ -103,6 +106,7 @@ def today(session: Session, *, limit: int = 10, now: datetime | None = None) -> 
         .where(
             Analysis.kind == "distill",
             Analysis.useful.is_(True),
+            func.coalesce(Analysis.score, 0) >= min_score,
             func.coalesce(Video.posted_at, Video.first_seen_at) >= since,
         )
     ).all()

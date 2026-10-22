@@ -219,3 +219,14 @@ def test_star_on_rejected_card_queues_dig(sessions):
         add_card(s, "rej", None, kind="dig")
         s.commit()
     assert feed.apply_feedback(sessions, "rej", "poc")["enqueued"] == ["poc"]
+
+
+def test_today_min_score_keeps_weak_cards_in_archive(sessions):
+    with sessions() as s:
+        add_video(s, "weak")
+        add_card(s, "weak", 2)
+        add_video(s, "good")
+        add_card(s, "good", 6)
+        s.commit()
+        assert [c["video_id"] for c in feed.today(s, min_score=5, now=NOW)] == ["good"]
+        assert {c["video_id"] for c in feed.archive(s)} == {"weak", "good"}

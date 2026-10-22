@@ -22,6 +22,7 @@ Sessions = Callable[[], Session]
 DEFAULTS: dict[str, Any] = {
     "dig_threshold": 7.0,  # distill score at/above which a card is dug (Opus)
     "today_limit": 10,  # cards in «Сегодня»
+    "today_min_score": 5.0,  # weaker cards go to the archive only
     "triage_min_chars": 3000,  # longer texts get a Haiku triage first (0 = every text)
     "limit_dig": 10,  # daily ceilings on calls (0 = no limit)
     "limit_poc": 3,
@@ -49,7 +50,7 @@ def _convert(key: str, raw: Any) -> Any:
 
 
 MINIMUMS = {"discover_every_min": 10}  # re-listing more often risks a TikTok ban
-MAXIMUMS = {"dedup_threshold": 1.0, "dig_threshold": 10.0}
+MAXIMUMS = {"dedup_threshold": 1.0, "dig_threshold": 10.0, "today_min_score": 10.0}
 
 
 def check(key: str, value: Any) -> None:

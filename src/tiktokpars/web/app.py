@@ -491,7 +491,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         today_limit = cfg.get(sessions, "today_limit")
         with sessions() as session:
             if view == "today":
-                cards = feed.today(session, limit=today_limit)
+                cards = feed.today(session, limit=today_limit,
+                                   min_score=cfg.get(sessions, "today_min_score"))
             else:
                 cards = feed.archive(
                     session, category=category or None, q=(q or "").strip() or None,
