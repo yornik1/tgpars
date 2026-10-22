@@ -16,16 +16,23 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
 
 from ..config import Settings, load_settings
-from ..db.models import Account, Video
+from ..db.models import Account, Analysis, PipelineItem, QuotaSnapshot, Video, WatchedChannel
+from ..distill import feed, queue
+from ..distill import settings as cfg
+from ..distill.profile import read_profile, write_profile
+from ..distill.prompts import CATEGORY_LABELS
+from ..distill.usage import usage_report
 from ..service import (
     Store,
     collect_channel,
@@ -170,6 +177,66 @@ def account_json(a: Account, count: int) -> dict[str, Any]:
     }
 
 
+# --- feed pipeline ----------------------------------------------------------------
+
+# The daemon writes its heartbeat every 30 s; three missed beats = not running.
+WORKER_ALIVE_S = 90
+PROFILE_MAX_CHARS = 20_000
+UNDO_KINDS = ("up", "down", "star")
+
+
+def _iso(dt: Any) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.isoformat()
+
+
+def quota_json(session: Session) -> dict[str, Any] | None:
+    snap = session.scalars(select(QuotaSnapshot).order_by(QuotaSnapshot.ts.desc()).limit(1)).first()
+    if snap is None:
+        return None
+    return {
+        "ts": _iso(snap.ts), "five_hour": snap.five_hour, "seven_day": snap.seven_day,
+        "five_hour_resets_at": _iso(snap.five_hour_resets_at),
+        "seven_day_resets_at": _iso(snap.seven_day_resets_at),
+    }
+
+
+def worker_json(sessions: Any) -> dict[str, Any]:
+    beat = cfg.get_time(sessions, cfg.HEARTBEAT)
+    age = None if beat is None else round((datetime.now(UTC) - beat).total_seconds(), 1)
+    return {"heartbeat": _iso(beat), "heartbeat_age_s": age,
+            "worker_alive": age is not None and age < WORKER_ALIVE_S}
+
+
+def item_json(item: PipelineItem, video: Video | None, headline: str | None) -> dict[str, Any]:
+    return {
+        "id": item.id, "video_id": item.video_id, "stage": item.stage, "status": item.status,
+        "attempts": item.attempts, "error": item.error,
+        "next_attempt_at": _iso(item.next_attempt_at), "updated_at": _iso(item.updated_at),
+        "priority": item.priority, "bypass_limit": bool(item.bypass_limit),
+        "title": (video.title or (video.description or "")[:120]) if video else None,
+        "headline": headline,
+        "username": video.username if video else None,
+        "platform": video.platform if video else None,
+        "url": video.url if video else None,
+    }
+
+
+def card_for(session: Session, video_id: str) -> dict[str, Any] | None:
+    """The feed card of one video (its distill card, else the triage verdict)."""
+    video = session.get(Video, video_id)
+    if video is None:
+        return None
+    cards = {a.kind: a for a in session.scalars(
+        select(Analysis).where(Analysis.video_id == video_id, Analysis.kind.in_(("distill", "triage")))
+    )}
+    card = cards.get("distill") or cards.get("triage")
+    return None if card is None else feed.card_json(session, video, card)
+
+
 # --- app ------------------------------------------------------------------------
 
 
@@ -195,6 +262,20 @@ class IdsBody(BaseModel):
 class BatchBody(BaseModel):
     ids: list[str]
     action: Literal["transcript", "download"]
+
+
+class FeedbackBody(BaseModel):
+    kind: str
+
+
+class WatchBody(BaseModel):
+    channel: str
+    platform: str | None = None
+    backlog_n: int = 5
+
+
+class ProfileBody(BaseModel):
+    text: str
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -365,6 +446,213 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not _inside(str(path), settings.data_dir):
             raise HTTPException(404)
         return FileResponse(path, filename=f"{video.platform}-{video_id}.{ext}")
+
+    # --- the «useful video» feed (the pipeline daemon fills it) -------------------
+
+    sessions = store.sessions
+
+    def require_video(session: Session, video_id: str) -> Video:
+        video = session.get(Video, video_id)
+        if video is None:
+            raise HTTPException(404, f"video {video_id} not found")
+        return video
+
+    def require_item(item_id: int) -> PipelineItem:
+        with sessions() as session:
+            item = session.get(PipelineItem, item_id)
+        if item is None:
+            raise HTTPException(404, f"queue item {item_id} not found")
+        return item
+
+    @app.get("/api/feed")
+    def feed_get(
+        view: Literal["today", "archive"] = "today",
+        category: str | None = None,
+        q: str | None = None,
+        rejected: int = 0,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        today_limit = cfg.get(sessions, "today_limit")
+        with sessions() as session:
+            if view == "today":
+                cards = feed.today(session, limit=today_limit)
+            else:
+                cards = feed.archive(
+                    session, category=category or None, q=(q or "").strip() or None,
+                    rejected=bool(rejected), limit=max(1, min(limit, 200)), offset=max(0, offset),
+                )
+        return {"view": view, "cards": cards, "categories": CATEGORY_LABELS}
+
+    @app.get("/api/cards/{video_id}")
+    def card_get(video_id: str) -> dict[str, Any]:
+        with sessions() as session:
+            require_video(session, video_id)
+            card = card_for(session, video_id)
+        if card is None:
+            raise HTTPException(404, f"no card for {video_id} yet")
+        return card
+
+    @app.post("/api/cards/{video_id}/feedback")
+    def feedback_add(video_id: str, body: FeedbackBody) -> dict[str, Any]:
+        if body.kind not in feed.KINDS:
+            raise HTTPException(400, f"unknown feedback {body.kind!r}; expected one of {feed.KINDS}")
+        try:
+            changed = feed.apply_feedback(sessions, video_id, body.kind)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        with sessions() as session:
+            return changed | {"card": card_for(session, video_id)}
+
+    @app.delete("/api/cards/{video_id}/feedback/{kind}")
+    def feedback_undo(video_id: str, kind: str) -> dict[str, Any]:
+        if kind not in UNDO_KINDS:
+            raise HTTPException(400, f"only {UNDO_KINDS} can be taken back, not {kind!r}")
+        with sessions() as session:
+            require_video(session, video_id)
+        undone = feed.undo_feedback(sessions, video_id, kind)
+        with sessions() as session:
+            return {"kind": kind, "undone": undone, "card": card_for(session, video_id)}
+
+    @app.get("/api/queues")
+    def queues_get(stage: str | None = None, status: str | None = None, limit: int = 200) -> dict[str, Any]:
+        if stage and stage not in queue.STAGES:
+            raise HTTPException(400, f"unknown stage {stage!r}")
+        if status and status not in queue.STATUSES:
+            raise HTTPException(400, f"unknown status {status!r}")
+        items = queue.list_items(sessions, stage or None, status or None, max(1, min(limit, 1000)))
+        vids = {i.video_id for i in items}
+        with sessions() as session:
+            videos = {v.video_id: v for v in session.scalars(select(Video).where(Video.video_id.in_(vids)))}
+            heads = dict(session.execute(
+                select(Analysis.video_id, Analysis.headline)
+                .where(Analysis.video_id.in_(vids), Analysis.kind == "distill")
+            ).all())
+        return {
+            "counts": queue.counts(sessions),
+            "items": [item_json(i, videos.get(i.video_id), heads.get(i.video_id)) for i in items],
+            **worker_json(sessions),
+        }
+
+    @app.post("/api/queues/{item_id}/remove")
+    def queue_remove(item_id: int) -> dict[str, Any]:
+        item = require_item(item_id)
+        return {"ok": True, "video_id": item.video_id,
+                "removed": queue.remove_video(sessions, item.video_id)}
+
+    @app.post("/api/queues/{item_id}/restore")
+    def queue_restore(item_id: int) -> dict[str, Any]:
+        require_item(item_id)
+        if not queue.restore(sessions, item_id):
+            raise HTTPException(409, "элемент не удалён — возвращать нечего")
+        return {"ok": True}
+
+    @app.post("/api/queues/{item_id}/retry")
+    def queue_retry(item_id: int) -> dict[str, Any]:
+        require_item(item_id)
+        if not queue.retry(sessions, item_id):
+            raise HTTPException(409, "элемент не в ошибке — повторять нечего")
+        return {"ok": True}
+
+    def parse_watch(body: WatchBody):
+        try:
+            return parse_channel(body.channel, body.platform or None)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/watched")
+    def watched_list() -> list[dict[str, Any]]:
+        with sessions() as session:
+            rows = session.scalars(select(WatchedChannel).order_by(WatchedChannel.id)).all()
+            cards = dict(session.execute(
+                select(Video.platform + ":" + Video.username, func.count(func.distinct(Video.video_id)))
+                .join(Analysis, Analysis.video_id == Video.video_id)
+                .where(Analysis.kind == "distill", Analysis.useful.is_(True))
+                .group_by(Video.platform, Video.username)
+            ).all())
+            queued = dict(session.execute(
+                select(Video.platform + ":" + Video.username, func.count())
+                .join(PipelineItem, PipelineItem.video_id == Video.video_id)
+                .where(PipelineItem.status.in_(("queued", "running")))
+                .group_by(Video.platform, Video.username)
+            ).all())
+            return [{
+                "id": w.id, "platform": w.platform, "username": w.username,
+                "label": f"{w.platform}:@{w.username}", "added_at": _iso(w.added_at),
+                "backlog_n": w.backlog_n, "last_discover_at": _iso(w.last_discover_at),
+                "cards": cards.get(f"{w.platform}:{w.username}", 0),
+                "in_queue": queued.get(f"{w.platform}:{w.username}", 0),
+            } for w in rows]
+
+    @app.post("/api/watched")
+    def watched_add(body: WatchBody) -> dict[str, Any]:
+        channel = parse_watch(body)
+        with sessions() as session:
+            existing = session.scalar(select(WatchedChannel).where(
+                WatchedChannel.platform == channel.platform, WatchedChannel.username == channel.handle))
+            if existing is None:
+                session.add(WatchedChannel(platform=channel.platform, username=channel.handle,
+                                           backlog_n=max(0, min(body.backlog_n, 50))))
+                session.commit()
+        return {"platform": channel.platform, "username": channel.handle,
+                "label": channel.label, "added": existing is None}
+
+    @app.delete("/api/watched")
+    def watched_remove(body: WatchBody) -> dict[str, Any]:
+        channel = parse_watch(body)
+        with sessions() as session:
+            result = session.execute(delete(WatchedChannel).where(
+                WatchedChannel.platform == channel.platform, WatchedChannel.username == channel.handle))
+            session.commit()
+        return {"platform": channel.platform, "username": channel.handle,
+                "removed": bool(result.rowcount)}
+
+    @app.get("/api/pipeline/settings")
+    def settings_get() -> dict[str, Any]:
+        return {"settings": cfg.get_all(sessions), "defaults": cfg.DEFAULTS}
+
+    @app.put("/api/pipeline/settings")
+    def settings_put(body: dict[str, Any]) -> dict[str, Any]:
+        unknown = sorted(set(body) - set(cfg.DEFAULTS))
+        if unknown:
+            raise HTTPException(400, f"unknown settings {unknown}; expected {sorted(cfg.DEFAULTS)}")
+        # Validate everything first: one bad value must not leave half of the form saved.
+        for key, value in body.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+                raise HTTPException(400, f"{key}: expected a number, got {value!r}")
+            try:
+                parsed = cfg._convert(key, value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(400, f"{key}: {exc}") from exc
+            if parsed < 0 or (key == "dedup_threshold" and parsed > 1):
+                raise HTTPException(400, f"{key}: value {value!r} is out of range")
+        for key, value in body.items():
+            cfg.set_value(sessions, key, value)
+        return settings_get()
+
+    @app.get("/api/profile")
+    def profile_get() -> dict[str, str]:
+        return {"text": read_profile(settings.data_dir)}
+
+    @app.put("/api/profile")
+    def profile_put(body: ProfileBody) -> dict[str, str]:
+        if len(body.text) > PROFILE_MAX_CHARS:
+            raise HTTPException(400, f"profile is longer than {PROFILE_MAX_CHARS} characters")
+        write_profile(settings.data_dir, body.text)
+        return {"text": read_profile(settings.data_dir)}
+
+    @app.get("/api/usage")
+    def usage_get(days: int = 7) -> dict[str, Any]:
+        with sessions() as session:
+            return usage_report(session, days=max(1, min(days, 365)))
+
+    @app.get("/api/pipeline/status")
+    def pipeline_status() -> dict[str, Any]:
+        with sessions() as session:
+            quota = quota_json(session)
+            watched = session.scalar(select(func.count()).select_from(WatchedChannel))
+        return {"counts": queue.counts(sessions), "quota": quota, "watched": watched,
+                **worker_json(sessions)}
 
     return app
 

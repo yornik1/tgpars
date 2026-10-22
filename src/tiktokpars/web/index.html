@@ -37,7 +37,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .btn:disabled { opacity: .55; cursor: progress; }
 .btn.small { padding: 4px 9px; font-size: 13px; }
 
-.layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 57px); }
+.layout { display: grid; grid-template-columns: 260px 1fr; min-height: 60vh; }
 aside { border-right: 1px solid var(--line); padding: 14px 12px; background: var(--panel); }
 aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 4px 6px 8px; }
 .ch { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 8px; cursor: pointer; }
@@ -114,11 +114,207 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   .dlg-body { grid-template-columns: 1fr; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 }
+
+/* --- tabs, worker badge ---------------------------------------------------- */
+:root { --soft: #eef2ff; --chip: #efeee9; --warn: #a86400; --warn-bg: #fff3dc; --ok-bg: #e5f5ec; --err-bg: #fde9e4; }
+@media (prefers-color-scheme: dark) {
+  :root { --soft: #1f2640; --chip: #2a2926; --warn: #f0b04a; --warn-bg: #3a2d14; --ok-bg: #173323; --err-bg: #3d1d16; }
+}
+.tabs { display: flex; gap: 4px; overflow-x: auto; max-width: 100%; }
+.tabs button { border: 0; background: none; padding: 7px 12px; border-radius: 8px; cursor: pointer; color: var(--muted);
+  font-weight: 550; white-space: nowrap; }
+.tabs button:hover { color: var(--text); background: var(--bg); }
+.tabs button.active { color: var(--text); background: var(--bg); outline: 1px solid var(--line); }
+.wbadge { margin-left: auto; display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--muted);
+  flex-wrap: wrap; }
+.wbadge .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+.wbadge.alive .dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
+.wbadge.alive #wtext { color: var(--ok); }
+.tab { padding: 16px; }
+.wrap { max-width: 880px; margin: 0 auto; }
+.chbar { padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+#tab-channels { padding: 0; }
+
+/* --- feed ---------------------------------------------------------------------- */
+.fbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--panel); }
+.seg button { border: 0; background: none; padding: 7px 14px; cursor: pointer; color: var(--muted); }
+.seg button.active { background: var(--accent); color: var(--accent-ink); }
+.arch { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; flex: 1; min-width: 0; }
+.arch input[type=search] { flex: 1; min-width: 160px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { border: 1px solid var(--line); background: var(--chip); border-radius: 999px; padding: 2px 10px; font-size: 12.5px;
+  cursor: pointer; white-space: nowrap; }
+.chip.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.tog { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.feed { display: flex; flex-direction: column; gap: 14px; }
+.fcard { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+  display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 16px; padding: 14px; }
+.fcard.youtube { grid-template-columns: 208px minmax(0, 1fr); }
+.fthumb { position: relative; display: block; background: #000; border-radius: 9px; overflow: hidden; aspect-ratio: 9/16;
+  align-self: start; }
+.fcard.youtube .fthumb { aspect-ratio: 16/9; }
+.fthumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.fthumb .dur { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.75); color: #fff; font-size: 12px;
+  padding: 1px 6px; border-radius: 4px; }
+.fbody { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.fmeta { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 12.5px; }
+.fmeta .chip { cursor: default; color: var(--text); }
+.score { font-weight: 700; border-radius: 7px; padding: 1px 8px; background: var(--chip); color: var(--text); }
+.score.hi { background: var(--ok-bg); color: var(--ok); } .score.mid { background: var(--soft); color: var(--accent); }
+.headline { font-size: 18px; line-height: 1.35; font-weight: 650; margin: 0; overflow-wrap: anywhere; }
+.fbody ul { margin: 0; padding-left: 20px; } .fbody li { margin: 2px 0; overflow-wrap: anywhere; }
+.fsec h4 { margin: 0 0 3px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.small { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.tools a, .tools span { overflow-wrap: anywhere; }
+.sbadge { font-size: 11.5px; padding: 1px 7px; border-radius: 5px; background: var(--chip); color: var(--muted); }
+.sbadge.queued { background: var(--warn-bg); color: var(--warn); } .sbadge.running { background: var(--soft); color: var(--accent); }
+.sbadge.error { background: var(--err-bg); color: var(--err); } .sbadge.done { background: var(--ok-bg); color: var(--ok); }
+.sbadge.removed, .sbadge.skipped { text-decoration: none; }
+.dig { border-left: 3px solid var(--accent); background: var(--bg); border-radius: 0 9px 9px 0; padding: 9px 12px;
+  display: flex; flex-direction: column; gap: 6px; }
+.dig .verdict { font-weight: 550; }
+.risk { font-size: 11.5px; padding: 1px 7px; border-radius: 5px; font-weight: 600; }
+.risk.low { background: var(--ok-bg); color: var(--ok); } .risk.medium { background: var(--warn-bg); color: var(--warn); }
+.risk.high { background: var(--err-bg); color: var(--err); }
+.claim-st { font-size: 11.5px; color: var(--muted); }
+.poc { border-left: 3px solid var(--ok); background: var(--bg); border-radius: 0 9px 9px 0; padding: 9px 12px; }
+.poc code { font-size: 12.5px; overflow-wrap: anywhere; }
+.fbtns { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 2px; }
+.fbtns .btn { min-width: 40px; text-align: center; }
+.btn.on { background: var(--soft); border-color: var(--accent); }
+.btn.hot { border-color: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
+.more { text-align: center; margin: 16px 0; }
+
+/* --- queues / usage / panels ---------------------------------------------------- */
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 14px;
+  min-width: 0; }
+.panel h3 { margin: 0 0 10px; font-size: 15px; }
+.scroll { overflow-x: auto; }
+.tbl { border-collapse: collapse; width: 100%; font-size: 13px; }
+.tbl th, .tbl td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.tbl th:first-child, .tbl td:first-child { text-align: left; }
+.tbl th { color: var(--muted); font-weight: 550; font-size: 12px; }
+.tbl td.c { cursor: pointer; } .tbl td.c:hover { background: var(--bg); }
+.tbl td.zero { color: var(--line); }
+.tbl td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 140px; }
+.qrow { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;
+  display: flex; flex-direction: column; gap: 4px; }
+.qmain { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+.qmain .qt { overflow-wrap: anywhere; min-width: 0; }
+.qerr { color: var(--err); font-size: 12.5px; overflow-wrap: anywhere; }
+.qbtns { display: flex; gap: 6px; flex-wrap: wrap; }
+.note { font-size: 13px; color: var(--muted); }
+.note.ok { color: var(--ok); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.tile .v { font-size: 22px; font-weight: 700; } .tile .l { color: var(--muted); font-size: 12px; }
+.drow { display: grid; grid-template-columns: 86px minmax(0, 1fr) 72px; gap: 8px; align-items: center; font-size: 12.5px;
+  margin: 3px 0; }
+.dbar { height: 14px; background: var(--bg); border-radius: 4px; overflow: hidden; display: flex; }
+.dbar i { display: block; height: 100%; background: var(--accent); }
+.dbar i.w { background: var(--err); opacity: .75; }
+.drow span:last-child { text-align: right; color: var(--muted); }
+.cols2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.fpanels { border-bottom: 1px solid var(--line); }
+.fpanels > summary { cursor: pointer; padding: 10px 16px; font-weight: 600; color: var(--muted); }
+.fpanels[open] > summary { color: var(--text); }
+.panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; padding: 0 16px 16px; }
+.sets { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 8px 10px; align-items: center; }
+.sets label { font-size: 13px; } .sets input { width: 100%; }
+textarea { width: 100%; min-height: 260px; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+.wl { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.wl .name { font-weight: 600; margin-right: auto; overflow-wrap: anywhere; }
+.row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.row input { flex: 1; min-width: 160px; }
+.wt { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; font-size: 11.5px; padding: 1px 8px;
+  cursor: pointer; white-space: nowrap; margin-left: auto; color: var(--muted); flex: none; }
+.wt.on { border-color: var(--ok); color: var(--ok); background: var(--ok-bg); }
+
+@media (max-width: 600px) {
+  header h1 .t { display: none; }
+  .wbadge { margin-left: 0; width: 100%; }
+  .fcard, .fcard.youtube { grid-template-columns: 1fr; padding: 12px; gap: 10px; }
+  .fthumb, .fcard.youtube .fthumb { aspect-ratio: 16/9; }
+  .headline { font-size: 17px; }
+  .tab { padding: 12px; }
+  .panels { padding: 0 12px 12px; grid-template-columns: minmax(0, 1fr); }
+  .toasts { left: 16px; right: 16px; }
+}
 </style>
 </head>
 <body>
 <header>
-  <h1>🎬 Видео-парсер</h1>
+  <h1>🎬<span class="t"> Видео-парсер</span></h1>
+  <nav class="tabs" id="tabs">
+    <button data-tab="feed">Лента</button>
+    <button data-tab="queues">Очереди</button>
+    <button data-tab="usage">Расход</button>
+    <button data-tab="channels">Каналы</button>
+  </nav>
+  <div class="wbadge" id="wbadge" title="Фоновый воркер tiktokpars-pipeline">
+    <span class="dot"></span><span id="wtext">воркер…</span><span id="wquota"></span>
+  </div>
+</header>
+
+<section class="tab" id="tab-feed" hidden>
+  <div class="wrap">
+    <div class="fbar">
+      <div class="seg" id="feed-view">
+        <button data-v="today">Сегодня</button>
+        <button data-v="archive">Архив</button>
+      </div>
+      <div class="arch" id="arch-tools" hidden>
+        <input type="search" id="feed-q" placeholder="Поиск по карточкам…">
+        <label class="tog" title="Что модели отсеяли как бесполезное — проверить отбор"><input type="checkbox" id="feed-rej"> отсеяно</label>
+      </div>
+      <div class="chips" id="cat-chips" hidden></div>
+    </div>
+    <div class="feed" id="feed"><div class="empty">Загрузка…</div></div>
+    <div class="more"><button class="btn" id="feed-more" hidden>Показать ещё</button></div>
+  </div>
+</section>
+
+<section class="tab" id="tab-queues" hidden>
+  <div class="wrap">
+    <div class="panel">
+      <h3>Этапы</h3>
+      <div class="scroll"><table class="tbl" id="q-counts"></table></div>
+      <div class="note" id="q-note" style="margin-top:8px"></div>
+    </div>
+    <div class="fbar">
+      <select id="q-stage"><option value="">Все этапы</option></select>
+      <select id="q-status"><option value="">Все статусы</option></select>
+      <button class="btn small" id="q-refresh">Обновить</button>
+    </div>
+    <div id="q-list"></div>
+  </div>
+</section>
+
+<section class="tab" id="tab-usage" hidden>
+  <div class="wrap">
+    <div class="fbar">
+      <div class="seg" id="u-days">
+        <button data-d="1">Сутки</button>
+        <button data-d="7">7 дней</button>
+        <button data-d="30">30 дней</button>
+      </div>
+      <span class="note">Токены = вход + выход + кэш. $ — эквивалент по прайсу API, подписка фиксированная.</span>
+    </div>
+    <div class="tiles" id="u-tiles"></div>
+    <div class="panel" id="u-quota-panel"><h3>Подписка</h3><div id="u-quota"></div></div>
+    <div class="panel"><h3>По дням</h3><div id="u-days-bars"></div></div>
+    <div class="cols2">
+      <div class="panel"><h3>По этапам</h3><div class="scroll" id="u-stage"></div></div>
+      <div class="panel"><h3>По моделям</h3><div class="scroll" id="u-model"></div></div>
+    </div>
+    <div class="panel"><h3>По каналам <span class="note">(сначала худший КПД)</span></h3><div class="scroll" id="u-channel"></div></div>
+  </div>
+</section>
+
+<section class="tab" id="tab-channels" hidden>
+<div class="chbar">
   <form class="form" id="collect-form">
     <input type="text" id="channel" placeholder="Канал: @username, ссылка TikTok или YouTube" autocomplete="off" required>
     <select id="platform" title="Платформа для @имени без ссылки">
@@ -129,7 +325,36 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
     <input type="number" id="limit" value="30" min="1" max="2000" style="width:80px" title="Сколько последних видео">
     <button class="btn primary" id="collect-btn">Загрузить</button>
   </form>
-</header>
+</div>
+
+<details class="fpanels" id="fpanels" open>
+  <summary>⚙ Лента: каналы, настройки, профиль интересов</summary>
+<div class="panels">
+  <div>
+    <div class="panel">
+      <h3>Каналы в ленте</h3>
+      <div class="hint" style="margin-bottom:6px">Только эти каналы воркер обходит сам (раз в 2 ч) и делает карточки по новым видео.</div>
+      <div id="watched"><div class="hint">Пока ни одного.</div></div>
+      <form class="row" id="watch-form">
+        <input type="text" id="watch-input" placeholder="@канал, yt:@канал или ссылка" autocomplete="off" required>
+        <button class="btn">В ленту</button>
+      </form>
+    </div>
+    <div class="panel">
+      <h3>Настройки ленты</h3>
+      <form id="set-form"><div class="sets" id="sets"></div>
+        <div class="row"><button class="btn primary">Сохранить</button><span class="hint" id="set-msg"></span></div>
+      </form>
+    </div>
+  </div>
+  <div class="panel">
+    <h3>Профиль интересов</h3>
+    <div class="hint" style="margin-bottom:6px">data/tiktok/profile.md — идёт в каждый промпт (обрезается до 1500 символов вместе с выводами из 👍/👎).</div>
+    <textarea id="profile" spellcheck="false"></textarea>
+    <div class="row"><button class="btn primary" id="profile-save">Сохранить профиль</button><span class="hint" id="profile-msg"></span></div>
+  </div>
+</div>
+</details>
 
 <div class="layout">
   <aside>
@@ -169,6 +394,8 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
     <div id="videos"><div class="empty">Выберите канал слева или загрузите новый.</div></div>
   </main>
 </div>
+
+</section>
 
 <dialog id="dlg">
   <div class="dlg-head">
@@ -264,13 +491,19 @@ async function loadChannels() {
   if (!state.channels.length) return;
   box.innerHTML = state.channels.map((c) => {
     const active = state.channel && state.channel.platform === c.platform && state.channel.username === c.username;
+    const watched = (state.watched || new Set()).has(`${c.platform}:${c.username}`);
     const sub = [c.platform === "youtube" ? "YouTube" : "TikTok", `${c.videos} видео`,
       c.followers != null ? `${num(c.followers)} подп.` : null].filter(Boolean).join(" · ");
     return `<div class="ch ${active ? "active" : ""}" data-p="${esc(c.platform)}" data-u="${esc(c.username)}">
       <div class="av ${esc(c.platform)}">${esc((c.nickname || c.username)[0].toUpperCase())}</div>
-      <div class="meta"><div class="name">${esc(c.nickname || "@" + c.username)}</div><div class="sub">${esc(sub)}</div></div></div>`;
+      <div class="meta"><div class="name">${esc(c.nickname || "@" + c.username)}</div><div class="sub">${esc(sub)}</div></div>
+      <button class="wt ${watched ? "on" : ""}" data-watch title="Воркер сам делает карточки по новым видео канала">${watched ? "✓ в ленте" : "в ленту"}</button></div>`;
   }).join("");
-  box.querySelectorAll(".ch").forEach((el) => el.onclick = () => openChannel(el.dataset.p, el.dataset.u));
+  box.querySelectorAll(".ch").forEach((el) => el.onclick = (e) => {
+    const key = `${el.dataset.p}:${el.dataset.u}`;
+    if (e.target.closest("[data-watch]")) return setWatch(el.dataset.p, el.dataset.u, !(state.watched || new Set()).has(key));
+    openChannel(el.dataset.p, el.dataset.u);
+  });
 }
 
 async function openChannel(platform, username) {
@@ -469,8 +702,427 @@ $("#url-form").onsubmit = async (e) => {
   } catch (err) { toast({ id: "x" + Date.now(), status: "error", label: "Текст по ссылке", error: err.message, seconds: 0 }); }
 };
 
+// --- feed pipeline: shared helpers -------------------------------------------
+// Everything from the models or the person goes through esc(); links only http(s).
+const STAGE = { transcribe: "текст", triage: "отбор", distill: "выжимка", dig: "раскопка", poc: "прототип" };
+const STATUS = { queued: "в очереди", running: "идёт", done: "готово", error: "ошибка", removed: "удалено", skipped: "пропущено" };
+const UNDO = ["up", "down", "star"];
+const arr = (x) => Array.isArray(x) ? x : (x ? [x] : []);
+const safeUrl = (u) => { const s = String(u ?? "").trim(); return /^https?:\/\/[^\s"'<>]+$/i.test(s) ? s : null; };
+const link = (u, text) => {
+  const s = safeUrl(u);
+  return s ? `<a href="${esc(s)}" target="_blank" rel="noopener noreferrer">${esc(text || s)}</a>` : esc(text || "");
+};
+const say = (text, status = "done") => {
+  const el = document.createElement("div");
+  el.className = "toast " + status;
+  el.textContent = text;
+  $("#toasts").prepend(el);
+  setTimeout(() => el.remove(), status === "error" ? 9000 : 4500);
+};
+const pct = (v) => v == null ? "?" : Math.round(v * 100) + "%";
+const when = (iso) => iso ? new Date(iso).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+const usd = (v) => "$" + (v || 0).toFixed(2);
+const scoreTxt = (s) => s == null ? "–" : String(Math.round(s * 10) / 10);
+const tsec = (t) => {
+  const p = String(t ?? "").trim().split(":").map((x) => Number(x));
+  if (p.length < 2 || p.length > 3 || p.some((x) => !Number.isFinite(x))) return null;
+  return p.reduce((a, b) => a * 60 + b, 0);
+};
+const tcUrl = (c, t) => {
+  const u = safeUrl(c.url), s = tsec(t);
+  if (!u || s == null || c.platform !== "youtube") return null;
+  return u + (u.includes("?") ? "&" : "?") + "t=" + s;
+};
+
+// --- tabs and the worker badge -----------------------------------------------
+const TABS = ["feed", "queues", "usage", "channels"];
+const loaders = {};
+function showTab(name) {
+  if (!TABS.includes(name)) name = "feed";
+  state.tab = name;
+  TABS.forEach((t) => { $("#tab-" + t).hidden = t !== name; });
+  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
+  loaders[name]?.();
+}
+document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+
+state.worker = null;
+async function loadStatus() {
+  try { state.worker = await api("/api/pipeline/status"); } catch { return; }
+  const w = state.worker, badge = $("#wbadge");
+  badge.classList.toggle("alive", !!w.worker_alive);
+  $("#wtext").textContent = w.worker_alive ? `воркер жив ${Math.round(w.heartbeat_age_s)} с назад` : "воркер не запущен";
+  badge.title = w.heartbeat ? `последний пульс: ${when(w.heartbeat)}` : "пульса ещё не было: tiktokpars-pipeline install-agent";
+  $("#wquota").textContent = w.quota ? `· квота 5ч ${pct(w.quota.five_hour)} · неделя ${pct(w.quota.seven_day)}` : "";
+}
+const workerNote = () => state.worker?.worker_alive ? "обработается в течение ~1 мин" : "воркер не запущен — подождёт в очереди";
+setInterval(loadStatus, 15000);
+
+// --- «Лента» -------------------------------------------------------------------
+const fs = { view: "today", category: "", q: "", rejected: false, cards: [], cats: {}, page: 50 };
+
+async function loadFeed(append = false) {
+  const p = new URLSearchParams({ view: fs.view });
+  if (fs.view === "archive") {
+    if (fs.category) p.set("category", fs.category);
+    if (fs.q) p.set("q", fs.q);
+    if (fs.rejected) p.set("rejected", "1");
+    p.set("offset", append ? fs.cards.length : 0);
+    p.set("limit", fs.page);
+  }
+  try {
+    const data = await api("/api/feed?" + p);
+    fs.cats = data.categories || {};
+    fs.cards = append ? fs.cards.concat(data.cards) : data.cards;
+    $("#feed-more").hidden = fs.view !== "archive" || data.cards.length < fs.page;
+  } catch (err) { say("Лента: " + err.message, "error"); }
+  renderFeed();
+}
+
+function renderFeed() {
+  document.querySelectorAll("#feed-view button").forEach((b) => b.classList.toggle("active", b.dataset.v === fs.view));
+  const arch = fs.view === "archive";
+  $("#arch-tools").hidden = !arch;
+  $("#cat-chips").hidden = !arch;
+  $("#cat-chips").innerHTML = [["", "Все"], ...Object.entries(fs.cats)].map(([k, label]) =>
+    `<button class="chip ${fs.category === k ? "active" : ""}" data-cat="${esc(k)}">${esc(label)}</button>`).join("");
+  const box = $("#feed");
+  if (!fs.cards.length) {
+    box.innerHTML = `<div class="empty">${arch ? "Ничего не найдено." :
+      "Свежих карточек пока нет (за последние 48 ч).<br>Добавьте каналы в ленту во вкладке «Каналы» — воркер сам сделает выжимки новых видео."}</div>`;
+    return;
+  }
+  box.innerHTML = fs.cards.map(cardHtml).join("");
+}
+
+function stageBadge(stage, s) {
+  if (s.status === "done" || s.status === "skipped") return "";
+  const name = STAGE[stage] || stage;
+  if (s.status === "error") return `<span class="sbadge error" title="${esc(s.error)}">ошибка ${esc(name)}: ${esc((s.error || "").slice(0, 80))}</span>`;
+  const why = s.status === "queued" && s.error ? ` (${esc(s.error)})` : "";
+  return `<span class="sbadge ${esc(s.status)}">${esc(name)} ${esc(STATUS[s.status] || s.status)}${why}</span>`;
+}
+
+function digHtml(dig) {
+  if (!dig) return "";
+  const risk = { low: "низкий", medium: "средний", high: "высокий" }[dig.scam_risk];
+  const claims = arr(dig.claims_checked).map((c) => typeof c === "string" ? `<li>${esc(c)}</li>` :
+    `<li>${esc(c.claim)} <span class="claim-st">— ${esc(c.status)}${safeUrl(c.source) ? " · " + link(c.source, "источник") : ""}</span></li>`).join("");
+  const links = arr(dig.links).map((l) => typeof l === "string" ? `<li>${link(l)}</li>` : `<li>${link(l.url, l.title)}</li>`).join("");
+  return `<div class="dig">
+    <div class="fmeta"><b>🔎 Раскопка</b>${risk ? `<span class="risk ${esc(dig.scam_risk)}">риск скама: ${esc(risk)}</span>` : ""}
+      ${dig.poc_worth ? '<span class="sbadge done">стоит прототипа</span>' : ""}</div>
+    ${dig.verdict ? `<div class="verdict">${esc(dig.verdict)}</div>` : ""}
+    ${claims ? `<div class="fsec"><h4>Проверено</h4><ul>${claims}</ul></div>` : ""}
+    ${links ? `<div class="fsec"><h4>Ссылки</h4><ul>${links}</ul></div>` : ""}
+    ${dig.poc_worth && dig.poc_brief ? `<div class="small">Идея прототипа: ${esc(dig.poc_brief)}</div>` : ""}
+  </div>`;
+}
+
+function pocHtml(c) {
+  const poc = c.poc, st = (c.stages || {}).poc;
+  if (!poc && !st) return "";
+  const where = poc && (poc.path || poc.dir || poc.folder);
+  return `<div class="poc"><b>🧪 Прототип</b> ${st ? `<span class="sbadge ${esc(st.status)}">${esc(STATUS[st.status] || st.status)}</span>` : ""}
+    ${poc?.summary ? `<div>${esc(poc.summary)}</div>` : ""}
+    ${where ? `<div class="small">папка: <code>${esc(where)}</code></div>` : ""}
+    ${poc?.run ? `<div class="small">запуск: <code>${esc(poc.run)}</code></div>` : ""}
+    ${poc?.next ? `<div class="small">дальше: ${esc(poc.next)}</div>` : ""}</div>`;
+}
+
+function cardHtml(c) {
+  const d = c.card || {};
+  const fb = new Set(c.feedback || []);
+  const sc = c.score ?? d.score;
+  const scls = sc >= 8 ? "hi" : sc >= 6 ? "mid" : "";
+  const headline = c.headline || d.headline || d.one_line || c.title || "(без заголовка)";
+  const stages = Object.entries(c.stages || {}).map(([s, v]) => stageBadge(s, v)).join("");
+  const theses = arr(d.theses).map((t) => `<li>${esc(t)}</li>`).join("");
+  const actions = arr(d.actions).map((t) => `<li>${esc(t)}</li>`).join("");
+  const tools = arr(d.tools).map((t) => typeof t === "string" ? `<span>${esc(t)}</span>` :
+    (safeUrl(t.url) ? link(t.url, t.name || t.url) : `<span>${esc(t.name)}</span>`)).join(", ");
+  const tcs = arr(d.timecodes).map((t) => {
+    const u = tcUrl(c, t.t);
+    const at = u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(t.t)}</a>` : `<b>${esc(t.t)}</b>`;
+    return `<li>${at} ${esc(t.what)}</li>`;
+  }).join("");
+  const why = c.useful === false ? (d.reason || d.why_score) : d.why_score;
+  const btn = (kind, icon, title, extra = "") =>
+    `<button class="btn small ${fb.has(kind) ? "on" : ""} ${extra}" data-fb="${kind}" title="${esc(title)}">${icon}</button>`;
+  const open = safeUrl(c.url);
+  return `<article class="fcard ${esc(c.platform)}" data-id="${esc(c.video_id)}">
+    ${open ? `<a class="fthumb" href="${esc(open)}" target="_blank" rel="noopener noreferrer">` : '<div class="fthumb">'}
+      ${c.thumb ? `<img loading="lazy" src="${esc(c.thumb)}" alt="">` : ""}
+      ${c.duration ? `<span class="dur">${esc(dur(c.duration))}</span>` : ""}${open ? "</a>" : "</div>"}
+    <div class="fbody">
+      <div class="fmeta">
+        <span>${c.platform === "youtube" ? "YouTube" : "TikTok"} · @${esc(c.username)}</span>
+        <span>${esc(date(c.date))}</span>
+        ${c.category ? `<span class="chip">${esc(c.category_label || c.category)}</span>` : ""}
+        <span class="score ${scls}" title="польза для вас, 0–10">${esc(scoreTxt(sc))}</span>
+        ${c.useful === false ? '<span class="sbadge error">отсеяно</span>' : ""}
+        ${stages}
+      </div>
+      <h3 class="headline">${esc(headline)}</h3>
+      ${theses ? `<ul>${theses}</ul>` : ""}
+      ${actions ? `<div class="fsec"><h4>Что сделать</h4><ul>${actions}</ul></div>` : ""}
+      ${tools ? `<div class="fsec tools"><h4>Инструменты</h4>${tools}</div>` : ""}
+      ${tcs ? `<div class="fsec"><h4>Таймкоды</h4><ul>${tcs}</ul></div>` : ""}
+      ${d.novelty ? `<div class="small">Новое: ${esc(d.novelty)}</div>` : ""}
+      ${why ? `<div class="small">Оценка: ${esc(why)}</div>` : ""}
+      ${c.similar > 0 ? `<div class="small">ещё ${esc(c.similar)} похожих</div>` : ""}
+      ${digHtml(c.dig)}
+      ${pocHtml(c)}
+      <div class="fbtns">
+        ${btn("up", "👍", "Полезно")}
+        ${btn("down", "👎", "Не то — меньше такого")}
+        ${btn("star", "⭐", "Раскопать: проверить в вебе (Opus)")}
+        ${btn("poc", "🧪", "Собрать прототип", c.dig?.poc_worth ? "hot" : "")}
+        ${open ? `<a class="btn small" href="${esc(open)}" target="_blank" rel="noopener noreferrer" title="Открыть оригинал">▶</a>` : ""}
+        <button class="btn small danger" data-fb="trash" title="Убрать видео из ленты и всех очередей">🗑</button>
+      </div>
+    </div>
+  </article>`;
+}
+
+function feedbackText(kind, undone, res) {
+  if (undone) return "Оценка снята";
+  const queued = (res.enqueued || []).map((s) => STAGE[s] || s);
+  const tail = queued.length ? ` · в очередь: ${queued.join(", ")} — ${workerNote()}` : "";
+  if (kind === "up") return "👍 Учтено в профиле" + tail;
+  if (kind === "down") return "👎 Учтено — таких будет меньше";
+  if (kind === "star") return "⭐ Отмечено" + (tail || " · раскопка уже есть или в очереди");
+  if (kind === "poc") return "🧪 Прототип" + (tail || ": уже в очереди или готов");
+  return `🗑 Убрано из ленты и очередей (этапов: ${res.removed ?? 0})`;
+}
+
+$("#feed").onclick = async (e) => {
+  const b = e.target.closest("[data-fb]");
+  if (!b) return;
+  const id = b.closest(".fcard").dataset.id, kind = b.dataset.fb;
+  const c = fs.cards.find((x) => x.video_id === id);
+  if (!c) return;
+  if (kind === "trash" && !arm(b, "Точно?")) return;
+  const undo = UNDO.includes(kind) && (c.feedback || []).includes(kind);
+  b.disabled = true;
+  try {
+    const path = `/api/cards/${encodeURIComponent(id)}/feedback`;
+    const res = undo ? await api(`${path}/${kind}`, { method: "DELETE" })
+      : await api(path, { method: "POST", body: JSON.stringify({ kind }) });
+    say(feedbackText(kind, undo, res));
+    const gone = !undo && (kind === "trash" || (kind === "down" && fs.view === "today"));
+    if (gone || !res.card) fs.cards = fs.cards.filter((x) => x.video_id !== id);
+    else Object.assign(c, res.card, { similar: c.similar });
+    renderFeed();
+    loadStatus();
+  } catch (err) { say(err.message, "error"); b.disabled = false; }
+};
+document.querySelectorAll("#feed-view button").forEach((b) => b.onclick = () => { fs.view = b.dataset.v; loadFeed(); });
+$("#cat-chips").onclick = (e) => {
+  const chip = e.target.closest("[data-cat]");
+  if (chip) { fs.category = chip.dataset.cat; loadFeed(); }
+};
+let qTimer;
+$("#feed-q").oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { fs.q = $("#feed-q").value.trim(); loadFeed(); }, 300); };
+$("#feed-rej").onchange = () => { fs.rejected = $("#feed-rej").checked; loadFeed(); };
+$("#feed-more").onclick = () => loadFeed(true);
+loaders.feed = () => loadFeed();
+
+// --- «Очереди» -----------------------------------------------------------------
+const qs = { stage: "", status: "" };
+$("#q-stage").innerHTML += Object.entries(STAGE).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
+$("#q-status").innerHTML += Object.entries(STATUS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
+
+async function loadQueues() {
+  const p = new URLSearchParams();
+  if (qs.stage) p.set("stage", qs.stage);
+  if (qs.status) p.set("status", qs.status);
+  let data;
+  try { data = await api("/api/queues?" + p); } catch (err) { say("Очереди: " + err.message, "error"); return; }
+  const statuses = Object.keys(STATUS);
+  $("#q-counts").innerHTML = `<tr><th>этап</th>${statuses.map((s) => `<th>${STATUS[s]}</th>`).join("")}</tr>` +
+    Object.entries(data.counts).map(([stage, row]) => `<tr><td>${esc(STAGE[stage] || stage)}</td>${statuses.map((s) => {
+      const n = row[s] || 0;
+      return `<td class="c ${n ? "" : "zero"}" data-stage="${esc(stage)}" data-status="${s}">${n}</td>`;
+    }).join("")}</tr>`).join("");
+  const note = $("#q-note");
+  note.className = "note" + (data.worker_alive ? " ok" : "");
+  note.textContent = data.worker_alive ? `Воркер жив (пульс ${Math.round(data.heartbeat_age_s)} с назад): новое в очереди обработается в течение ~1 мин.`
+    : "Воркер не запущен — очередь ждёт. Запуск: tiktokpars-pipeline install-agent (или daemon).";
+  $("#q-stage").value = qs.stage; $("#q-status").value = qs.status;
+  const list = $("#q-list");
+  if (!data.items.length) { list.innerHTML = '<div class="empty">Пусто.</div>'; return; }
+  list.innerHTML = data.items.map((i) => {
+    const title = i.headline || i.title || i.video_id;
+    const t = safeUrl(i.url) ? link(i.url, title) : esc(title);
+    const btns = [
+      i.status !== "removed" ? `<button class="btn small danger" data-q="remove" title="Все этапы этого видео → удалено">Убрать видео</button>` : "",
+      i.status === "removed" ? `<button class="btn small" data-q="restore">Вернуть</button>` : "",
+      i.status === "error" ? `<button class="btn small" data-q="retry">Повторить</button>` : "",
+    ].join("");
+    const meta = [i.username ? "@" + esc(i.username) : "", `#${esc(i.id)}`, `попыток: ${esc(i.attempts)}`,
+      i.next_attempt_at ? "следующая: " + esc(when(i.next_attempt_at)) : "", i.bypass_limit ? "⚡ вне лимита" : "",
+      i.updated_at ? "изменено " + esc(when(i.updated_at)) : ""].filter(Boolean).join(" · ");
+    return `<div class="qrow" data-id="${esc(i.id)}">
+      <div class="qmain"><span class="sbadge ${esc(i.status)}">${esc(STATUS[i.status] || i.status)}</span>
+        <b>${esc(STAGE[i.stage] || i.stage)}</b><span class="qt">${t}</span></div>
+      <div class="small">${meta}</div>
+      ${i.error ? `<div class="qerr">${esc(i.error)}</div>` : ""}
+      <div class="qbtns">${btns}</div></div>`;
+  }).join("");
+}
+$("#q-counts").onclick = (e) => {
+  const td = e.target.closest("td.c");
+  if (!td) return;
+  qs.stage = td.dataset.stage; qs.status = td.dataset.status;
+  loadQueues();
+};
+$("#q-stage").onchange = () => { qs.stage = $("#q-stage").value; loadQueues(); };
+$("#q-status").onchange = () => { qs.status = $("#q-status").value; loadQueues(); };
+$("#q-refresh").onclick = () => loadQueues();
+$("#q-list").onclick = async (e) => {
+  const b = e.target.closest("[data-q]");
+  if (!b) return;
+  const id = b.closest(".qrow").dataset.id, act = b.dataset.q;
+  if (act === "remove" && !arm(b, "Точно убрать?")) return;
+  b.disabled = true;
+  try {
+    const res = await api(`/api/queues/${encodeURIComponent(id)}/${act}`, { method: "POST" });
+    say(act === "remove" ? `Видео убрано из очередей (этапов: ${res.removed})`
+      : act === "restore" ? "Возвращено в очередь — " + workerNote() : "Поставлено повторно — " + workerNote());
+  } catch (err) { say(err.message, "error"); }
+  loadQueues();
+};
+loaders.queues = loadQueues;
+setInterval(() => { if (state.tab === "queues" && !document.hidden) loadQueues(); }, 10000);
+
+// --- «Расход» ------------------------------------------------------------------
+const us = { days: 7 };
+function table(rows, cols) {
+  if (!rows.length) return '<div class="hint">Вызовов не было.</div>';
+  return `<table class="tbl"><tr>${cols.map((c) => `<th>${c[1]}</th>`).join("")}</tr>` +
+    rows.map((r) => `<tr>${cols.map(([k, , f, cls]) => `<td class="${cls || ""}">${esc(f ? f(r[k], r) : r[k])}</td>`).join("")}</tr>`).join("") + "</table>";
+}
+const COMMON = [["calls", "вызовов"], ["tokens", "токенов", num], ["cost_usd", "≈ $", usd], ["errors", "ошибок"]];
+
+async function loadUsage() {
+  document.querySelectorAll("#u-days button").forEach((b) => b.classList.toggle("active", +b.dataset.d === us.days));
+  let u;
+  try { u = await api("/api/usage?days=" + us.days); } catch (err) { say("Расход: " + err.message, "error"); return; }
+  const t = u.total;
+  $("#u-tiles").innerHTML = [
+    [num(t.tokens), "токенов"], [usd(t.cost_usd), "по прайсу API"], [num(t.calls), "вызовов Claude"],
+    [num(t.errors), "с ошибкой"], [Math.round(u.wasted_share * 100) + "%", `впустую (${num(u.wasted.tokens)} ток.)`],
+  ].map(([v, l]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join("");
+  const q = u.quota;
+  $("#u-quota").innerHTML = q ? `<div>5 часов: <b>${esc(pct(q.five_hour))}</b>${q.five_hour_resets_at ? ` · сброс ${esc(when(q.five_hour_resets_at))}` : ""}</div>
+    <div>Неделя: <b>${esc(pct(q.seven_day))}</b>${q.seven_day_resets_at ? ` · сброс ${esc(when(q.seven_day_resets_at))}` : ""}</div>
+    <div class="hint">снимок ${esc(when(q.ts))}</div>` : '<div class="hint">Снимков квоты ещё нет — появятся после первого вызова Claude.</div>';
+  const max = Math.max(1, ...u.by_day.map((d) => d.tokens));
+  $("#u-days-bars").innerHTML = u.by_day.length ? u.by_day.map((d) =>
+    `<div class="drow"><span>${esc(new Date(d.day + "T12:00").toLocaleDateString("ru-RU", { day: "numeric", month: "short", weekday: "short" }))}</span>
+      <div class="dbar" title="${esc(num(d.tokens))} токенов, ${esc(d.calls)} вызовов"><i style="width:${(d.tokens / max * 100).toFixed(1)}%"></i></div>
+      <span>${esc(num(d.tokens))}</span></div>`).join("") : '<div class="hint">Вызовов не было.</div>';
+  $("#u-stage").innerHTML = table(u.by_stage, [["stage", "этап", (v) => STAGE[v] || v], ...COMMON]);
+  $("#u-model").innerHTML = table(u.by_model, [["model", "модель"], ...COMMON]);
+  $("#u-channel").innerHTML = table(u.by_channel, [["channel", "канал", null, "wrap"], ...COMMON,
+    ["useful_cards", "полезных карточек"], ["cards_per_100k", "карточек на 100k токенов"]]);
+}
+document.querySelectorAll("#u-days button").forEach((b) => b.onclick = () => { us.days = +b.dataset.d; loadUsage(); });
+loaders.usage = loadUsage;
+
+// --- «Каналы»: in the feed, settings, profile -----------------------------------
+state.watched = new Set();
+const SETTINGS = [
+  ["dig_threshold", "Порог раскопки: оценка карточки от (0–10)", "0.5"],
+  ["today_limit", "Карточек в «Сегодня»", "1"],
+  ["limit_distill", "Выжимок в сутки (0 = без лимита)", "1"],
+  ["limit_dig", "Раскопок в сутки (Opus)", "1"],
+  ["limit_poc", "Прототипов в сутки (Opus)", "1"],
+  ["triage_min_chars", "Отбор Haiku для текстов длиннее, символов (0 = для всех)", "100"],
+  ["dedup_threshold", "Склейка похожих: косинус от (0–1)", "0.01"],
+  ["discover_every_min", "Обход каналов: раз в N минут", "10"],
+];
+
+async function loadWatched() {
+  let rows = [];
+  try { rows = await api("/api/watched"); } catch (err) { say("Лента: " + err.message, "error"); }
+  state.watched = new Set(rows.map((w) => w.platform + ":" + w.username));
+  $("#watched").innerHTML = rows.length ? rows.map((w) => `<div class="wl">
+      <span class="name">${esc(w.label)}</span>
+      <span class="hint">карточек: ${esc(w.cards)} · в очереди: ${esc(w.in_queue)}</span>
+      <button class="btn small danger" data-unwatch="${esc(w.platform)}:${esc(w.username)}">Убрать</button></div>`).join("")
+    : '<div class="hint">Пока ни одного — включите «в ленту» у канала слева или добавьте ниже.</div>';
+}
+
+async function setWatch(platform, username, on) {
+  const body = JSON.stringify({ channel: username, platform });
+  try {
+    await api("/api/watched", { method: on ? "POST" : "DELETE", body });
+    say(on ? `@${username} в ленте: последние 5 видео и все новые — ${workerNote()}` : `@${username} убран из ленты`);
+  } catch (err) { say(err.message, "error"); }
+  await loadWatched();
+  loadChannels();
+}
+$("#watched").onclick = (e) => {
+  const b = e.target.closest("[data-unwatch]");
+  if (!b) return;
+  const [platform, ...rest] = b.dataset.unwatch.split(":");
+  setWatch(platform, rest.join(":"), false);
+};
+$("#watch-form").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const res = await api("/api/watched", { method: "POST", body: JSON.stringify({ channel: $("#watch-input").value }) });
+    say(res.added ? `${res.label} в ленте — ${workerNote()}` : `${res.label} уже в ленте`);
+    $("#watch-input").value = "";
+  } catch (err) { say(err.message, "error"); }
+  await loadWatched();
+  loadChannels();
+};
+
+async function loadSettings() {
+  try {
+    const { settings } = await api("/api/pipeline/settings");
+    $("#sets").innerHTML = SETTINGS.map(([k, label, step]) => `<label for="set-${k}">${esc(label)}</label>
+      <input type="number" id="set-${k}" data-key="${k}" step="${step}" min="0" value="${esc(settings[k])}">`).join("");
+  } catch (err) { say("Настройки: " + err.message, "error"); }
+}
+$("#set-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const body = {};
+  document.querySelectorAll("#sets input").forEach((i) => { body[i.dataset.key] = i.value === "" ? i.value : Number(i.value); });
+  try {
+    await api("/api/pipeline/settings", { method: "PUT", body: JSON.stringify(body) });
+    $("#set-msg").textContent = "Сохранено ✓ — воркер подхватит на следующем шаге";
+    loadSettings();
+  } catch (err) { $("#set-msg").textContent = ""; say("Настройки: " + err.message, "error"); }
+};
+
+async function loadProfile() {
+  try { $("#profile").value = (await api("/api/profile")).text; } catch (err) { say("Профиль: " + err.message, "error"); }
+}
+$("#profile-save").onclick = async () => {
+  try {
+    await api("/api/profile", { method: "PUT", body: JSON.stringify({ text: $("#profile").value }) });
+    $("#profile-msg").textContent = "Сохранено ✓";
+    setTimeout(() => { $("#profile-msg").textContent = ""; }, 3000);
+  } catch (err) { say("Профиль: " + err.message, "error"); }
+};
+try { if (localStorage.getItem("fpanels") === "closed") $("#fpanels").open = false; } catch {}
+$("#fpanels").addEventListener("toggle", () => {
+  try { localStorage.setItem("fpanels", $("#fpanels").open ? "open" : "closed"); } catch {}
+});
+loaders.channels = async () => { await loadWatched(); loadChannels(); loadSettings(); loadProfile(); };
+
 // --- start -----------------------------------------------------------------
 (async () => {
+  loadStatus();
+  showTab(location.hash.slice(1) || "feed");
+  await loadWatched();
   await loadChannels();
   let last = null;
   try { last = JSON.parse(localStorage.getItem("last")); } catch {}
