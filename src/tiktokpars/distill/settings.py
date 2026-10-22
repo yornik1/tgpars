@@ -7,6 +7,7 @@ means its default; a value is parsed with the type of its default.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -47,6 +48,21 @@ def _convert(key: str, raw: Any) -> Any:
     return type(default)(raw)
 
 
+MINIMUMS = {"discover_every_min": 10}  # re-listing more often risks a TikTok ban
+MAXIMUMS = {"dedup_threshold": 1.0, "dig_threshold": 10.0}
+
+
+def check(key: str, value: Any) -> None:
+    """ValueError for NaN/inf, negatives and values outside the key's range."""
+    if not math.isfinite(value):
+        raise ValueError(f"{key} must be a finite number")
+    low = MINIMUMS.get(key, 0)
+    if value < low:
+        raise ValueError(f"{key} must be at least {low}")
+    if key in MAXIMUMS and value > MAXIMUMS[key]:
+        raise ValueError(f"{key} must be at most {MAXIMUMS[key]}")
+
+
 def _parse(key: str, raw: str) -> Any:
     try:
         return _convert(key, raw)
@@ -84,8 +100,7 @@ def set_value(sessions: Sessions, key: str, value: Any) -> Any:
     if key not in DEFAULTS:
         raise KeyError(f"unknown setting {key!r}; expected one of {sorted(DEFAULTS)}")
     parsed = _convert(key, value)
-    if parsed < 0:
-        raise ValueError(f"{key} must not be negative")
+    check(key, parsed)
     _put(sessions, key, str(parsed))
     return parsed
 

@@ -412,3 +412,25 @@ def test_card_text_is_data_and_page_escapes_it(tmp_path, monkeypatch):
     feed_js = html[html.index("// --- feed pipeline"):html.index("// --- start")]
     raw = re.findall(r"\$\{(?:c|d|dig|poc|i|w|t|l|u|q)\.[A-Za-z_]+\}", feed_js)
     assert raw == [], raw
+
+
+def test_cross_site_writes_are_refused(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    url = "/api/pipeline/settings"
+    body = {"today_limit": 5}
+    assert client.put(url, json=body, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.put(url, json=body, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.post("/api/queues/1/retry",
+                       headers={"Origin": "https://evil.example"}).status_code == 403
+    ok = client.put(url, json=body, headers={"Origin": "http://127.0.0.1:8765",
+                                             "Sec-Fetch-Site": "same-origin"})
+    assert ok.status_code == 200
+    assert client.get(url, headers={"Origin": "https://evil.example"}).status_code == 200  # reads
+
+
+def test_settings_reject_nan_and_too_frequent_discover(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    for bad in ({"dig_threshold": "nan"}, {"dig_threshold": "inf"}, {"dig_threshold": 11},
+                {"discover_every_min": 5}):
+        assert client.put("/api/pipeline/settings", json=bad).status_code == 400, bad
+    assert client.put("/api/pipeline/settings", json={"discover_every_min": 10}).status_code == 200

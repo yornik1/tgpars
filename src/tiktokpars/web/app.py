@@ -19,9 +19,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -283,6 +284,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = Store(settings)
     jobs = Jobs()
     app = FastAPI(title="tiktokpars", docs_url="/api/docs", redoc_url=None)
+
+    @app.middleware("http")
+    async def same_origin_writes(request, call_next):
+        """Any web page can POST to 127.0.0.1 from the browser (no CORS preflight for
+        body-less requests). Writes are accepted only from this UI itself."""
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            site = request.headers.get("sec-fetch-site")
+            origin = request.headers.get("origin")
+            host = urlsplit(origin).hostname if origin and origin != "null" else None
+            if site == "cross-site" or (origin and host not in ("127.0.0.1", "localhost")):
+                return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
+        return await call_next(request)
     app.state.store, app.state.jobs = store, jobs
 
     def get_video(video_id: str) -> Video:
@@ -621,11 +634,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if isinstance(value, bool) or not isinstance(value, (int, float, str)):
                 raise HTTPException(400, f"{key}: expected a number, got {value!r}")
             try:
-                parsed = cfg._convert(key, value)
-            except (TypeError, ValueError) as exc:
+                cfg.check(key, cfg._convert(key, value))
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise HTTPException(400, f"{key}: {exc}") from exc
-            if parsed < 0 or (key == "dedup_threshold" and parsed > 1):
-                raise HTTPException(400, f"{key}: value {value!r} is out of range")
         for key, value in body.items():
             cfg.set_value(sessions, key, value)
         return settings_get()

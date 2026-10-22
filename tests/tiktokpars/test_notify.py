@@ -127,3 +127,11 @@ def test_make_event_handler_is_silent_without_token(tmp_path):
     store = Store(Settings(TT_DATABASE_URL=f"sqlite:///{tmp_path / 's.db'}",
                            TT_DATA_DIR=str(tmp_path), TG_BOT_TOKEN="", TG_ALERT_CHAT_ID=""))
     make_event_handler(store)("dig_ready", video_id="v")  # no exception, nothing sent
+
+
+def test_system_errors_deduplicated_by_kind_not_text(sent):
+    n, box = sent
+    assert n.on_event("system_error", lane="opus", error="API 429 req_abc rate limit", now=NOW)
+    assert not n.on_event("system_error", lane="opus", error="API 429 req_xyz rate limit", now=NOW)
+    assert n.on_event("system_error", lane="opus", error="Not logged in · Please run /login", now=NOW)
+    assert len(box) == 2

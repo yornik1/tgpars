@@ -114,7 +114,15 @@ def test_finish_done(store):
     assert queue.finish(store.sessions, item.id) is False  # only from running
 
 
+def _video(store, video_id):
+    with store.sessions() as session:
+        session.add(Video(video_id=video_id, platform="tiktok", username="u",
+                          url=f"https://x/{video_id}"))
+        session.commit()
+
+
 def test_enqueue_never_resurrects_removed(store):
+    _video(store, "v")
     assert queue.enqueue(store.sessions, "v", "distill") is True
     assert queue.enqueue(store.sessions, "v", "distill") is False  # already queued
     queue.remove_video(store.sessions, "v")
@@ -125,6 +133,13 @@ def test_enqueue_never_resurrects_removed(store):
 
     assert queue.restore(store.sessions, item.id) is True
     assert _get(store, item.id).status == "queued"
+    assert queue.restore(store.sessions, item.id) is False
+
+
+def test_restore_refuses_forgotten_video(store):
+    queue.enqueue(store.sessions, "gone", "transcribe")
+    queue.remove_video(store.sessions, "gone")
+    [item] = queue.list_items(store.sessions)
     assert queue.restore(store.sessions, item.id) is False
 
 
@@ -287,6 +302,7 @@ def test_restore_brings_back_whole_video_without_redoing_work(store):
     from tiktokpars.db.models import Feedback
 
     s = store.sessions
+    _video(store, "rv")
     for stage in ("transcribe", "triage", "distill", "dig"):
         queue.enqueue(s, "rv", stage)
     for stage in ("transcribe", "distill"):

@@ -251,12 +251,14 @@ def restore(sessions: Sessions, item_id: int) -> bool:
     spent twice; unfinished ones are queued again with a fresh attempt count.
     The 🗑 mark is dropped so the card shows in the feed again.
     """
-    from ..db.models import Feedback  # local: keeps the queue module's imports minimal
+    from ..db.models import Feedback, Video  # local: keeps the queue module's imports minimal
 
     with sessions() as session:
         item = session.get(PipelineItem, item_id)
         if item is None or item.status != "removed":
             return False
+        if session.get(Video, item.video_id) is None:
+            return False  # forgotten entirely (files and rows deleted): nothing to resume
         now = _utc()
         for row in session.scalars(select(PipelineItem).where(
                 PipelineItem.video_id == item.video_id, PipelineItem.status == "removed")):

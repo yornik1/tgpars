@@ -8,6 +8,7 @@ The quota never pauses anything -- these messages only inform.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -26,6 +27,22 @@ BURN_HINT_WITHIN = timedelta(hours=24)
 BURN_HINT_BELOW = 0.7
 
 Send = Callable[[str], bool]
+
+
+_ERROR_KINDS = (
+    ("auth", re.compile(r"log ?in|/login|401|auth", re.IGNORECASE)),
+    ("flag", re.compile(r"unknown option|error: option|unknown flag|not found: claude|no such file", re.IGNORECASE)),
+    ("rate", re.compile(r"429|rate.?limit|usage limit|hit your limit|rejected|overloaded", re.IGNORECASE)),
+    ("network", re.compile(r"ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|network", re.IGNORECASE)),
+)
+
+
+def error_kind(error: str) -> str:
+    """Stable category of a system error (the raw text may carry ids and times)."""
+    for kind, pattern in _ERROR_KINDS:
+        if pattern.search(error or ""):
+            return kind
+    return "other"
 
 
 def _hour(dt: datetime | None) -> str:
@@ -137,7 +154,7 @@ class Notifications:
         if kind == "system_error":
             err = str(data.get("error") or "ошибка")
             lane = data.get("lane", "?")
-            key = f"sys:{lane}:{err[:40]}:{hour}"
+            key = f"sys:{lane}:{error_kind(err)}:{hour}"
             text = (
                 f"🛑 Конвейер видео: системная ошибка в полосе «{lane}» — {err[:300]}. "
                 "Полоса на паузе 10 мин, попытки не тратятся."

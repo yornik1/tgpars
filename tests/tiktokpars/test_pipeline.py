@@ -696,3 +696,13 @@ def test_install_agent_renders_plist_and_bootstraps(tmp_path):
     cli.uninstall_agent(target_dir=target, runner=runner, uid=501)
     assert ["launchctl", "bootout", "gui/501/com.tiktokpars.pipeline"] in calls
     assert not plist_path.exists()
+
+
+def test_daily_limit_ignores_failed_calls(env):
+    store = env.store
+    with store.sessions() as session:
+        for _ in range(5):
+            session.add(LLMCall(stage="dig", model="opus", ok=False, error="rate limit"))
+        session.add(LLMCall(stage="dig", model="opus", ok=True))
+        session.commit()
+    assert pipeline.calls_today(store.sessions, "dig") == 1

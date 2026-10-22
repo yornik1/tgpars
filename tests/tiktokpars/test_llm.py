@@ -271,3 +271,17 @@ def test_missing_binary_is_system_error(fake, tmp_path):
     res = llm.run_claude(store, "triage", "p", system="S")
     assert not res.ok and res.system_error and "cannot start claude" in res.error
     assert len(_rows(store, LLMCall)) == 1
+
+
+def test_agentic_stage_retry_only_reformats_without_tools(fake, monkeypatch):
+    store, dump = fake
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "bad_then_good")
+    res = llm.run_claude(store, "dig", "CARD", system="SYS")
+    assert res.ok
+    first, second = _calls(dump)
+    assert _flag(first["argv"], "--tools") == "WebSearch,WebFetch"
+    # The retry must not redo the web search: no tools, no turn budget, answer only.
+    assert _flag(second["argv"], "--tools") == ""
+    assert "--allowedTools" not in second["argv"] and "--max-turns" not in second["argv"]
+    assert not second["stdin"].startswith("CARD")
+    assert "Sure! The video is about trading" in second["stdin"]

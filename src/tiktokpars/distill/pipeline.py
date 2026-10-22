@@ -45,7 +45,7 @@ from ..media import TooLongForWhisper
 from ..targets import Channel
 from . import dedup, poc, queue
 from . import settings as cfg
-from .llm import run_claude
+from .llm import extract_json, run_claude
 from .profile import compact_profile
 from .prompts import (
     CATEGORIES,
@@ -116,13 +116,14 @@ def next_local_midnight(now: datetime | None = None) -> datetime:
 
 
 def calls_today(sessions: queue.Sessions, stage: str, now: datetime | None = None) -> int:
-    """``claude`` calls of a stage since local midnight (the daily limit counts calls)."""
+    """Successful ``claude`` calls of a stage since local midnight (the daily limit)."""
     local = (now or datetime.now(UTC)).astimezone()
     since = local_midnight(local.date())
     with sessions() as session:
         return session.scalar(
             select(func.count()).select_from(LLMCall)
-            .where(LLMCall.stage == stage, LLMCall.ts >= since)
+            # Failed calls (quota refusals, crashes) do not eat the day's ceiling.
+            .where(LLMCall.stage == stage, LLMCall.ts >= since, LLMCall.ok.is_(True))
         ) or 0
 
 
@@ -517,14 +518,17 @@ def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
     claim = factory.claim(item.video_id, headline, pitch=dig.get("poc_brief") or headline or "")
     claim.folder.mkdir(parents=True, exist_ok=True)
     factory.mark(claim.slug, "building")
+    # The files on disk are the result; the closing JSON is a nice-to-have, so no
+    # JSON retry (that would rebuild the whole prototype).
     res = run_claude(
         pipe.store, "poc", poc_message(card, dig), system=POC_SYSTEM,
-        video_id=item.video_id, cwd=str(claim.folder),
+        video_id=item.video_id, cwd=str(claim.folder), expect_json=False,
     )
     if not res.ok:
         raise _llm_failed(res)
     files = sorted(p.name for p in claim.folder.rglob("*") if p.is_file())
-    result = {**(res.data or {}), "path": str(claim.folder), "slug": claim.slug,
+    summary = extract_json(res.text or "") or {"summary": (res.text or "")[:500]}
+    result = {**summary, "path": str(claim.folder), "slug": claim.slug,
               "factory_id": claim.id, "files_on_disk": files}
 
     def write(session: Session) -> None:

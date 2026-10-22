@@ -367,6 +367,16 @@ def run_claude(
     res = _call_once(store, stage, model, video_id, argv, prompt, cwd, timeout, expect_json)
     if res.error != "invalid json":
         return res
+    if preset.tools:
+        # An agentic stage (dig / poc) already did its work: only REFORMAT the answer,
+        # without tools, instead of repeating the whole web search / build.
+        retry_argv = build_argv(
+            stage, model, system, tools=(), json_schema=json_schema,
+            claude_bin=store.settings.claude_bin,
+        )
+        retry_prompt = f"Твой ответ:\n{res.text}\n---\n\n{JSON_RETRY_INSTRUCTION}"
+        return _call_once(store, stage, model, video_id, retry_argv, retry_prompt, cwd,
+                          min(timeout, 300), True)
     retry_prompt = (
         f"{prompt}\n\n---\nТвой предыдущий ответ:\n{res.text}\n---\n\n{JSON_RETRY_INSTRUCTION}"
     )

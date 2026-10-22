@@ -205,3 +205,17 @@ def test_undo(sessions):
     assert not feed.undo_feedback(sessions, "a", "up")
     with sessions() as s:
         assert s.get(ProfileStat, "ai_tools").likes == 0
+
+
+def test_star_on_rejected_card_queues_dig(sessions):
+    with sessions() as s:
+        add_video(s, "rej")
+        add_card(s, "rej", 2, useful=False)
+        s.commit()
+    queue.enqueue(sessions, "rej", "distill")
+    queue.finish(sessions, queue.claim(sessions, "distill").id)
+    assert feed.apply_feedback(sessions, "rej", "star")["enqueued"] == ["dig"]
+    with sessions() as s:
+        add_card(s, "rej", None, kind="dig")
+        s.commit()
+    assert feed.apply_feedback(sessions, "rej", "poc")["enqueued"] == ["poc"]

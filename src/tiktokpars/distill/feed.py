@@ -208,7 +208,9 @@ def apply_feedback(sessions: Any, video_id: str, kind: str) -> dict[str, Any]:
             elif kind == "down":
                 _bump(session, category, "dislikes")
         session.commit()
-        has_card = distill is not None and distill.useful is not False
+        # Any distill card counts, even one the model marked useless: ⭐ on «отсеяно»
+        # means «dig it anyway», not «summarise it again».
+        has_card = distill is not None
         has_dig = "dig" in cards
 
     def push(stage: str) -> None:
