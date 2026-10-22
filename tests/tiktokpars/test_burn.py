@@ -11,7 +11,7 @@ from tests.tiktokpars.test_pipeline import (  # noqa: F401 - env is a fixture
 )
 from tiktokpars import service
 from tiktokpars.db.models import Analysis, LLMCall, QuotaSnapshot
-from tiktokpars.distill import burn, pipeline, queue
+from tiktokpars.distill import burn, feed, pipeline, queue
 from tiktokpars.distill import settings as cfg
 
 NOW = datetime.now(UTC)
@@ -75,12 +75,58 @@ def test_tick_digs_undug_cards_best_first(env):  # noqa: F811
     _card(store, "dug", 9)
     queue.enqueue(store.sessions, "dug", "dig")
     queue.finish(store.sessions, queue.claim(store.sessions, "dig").id)
+    _add_video(store, "trashed")
+    _card(store, "trashed", 9)
+    feed.apply_feedback(store.sessions, "trashed", "trash")
     burn.start(store.sessions, now=NOW)
     burn.tick(store, lambda *a, **k: None)
     items = _items(store)
     queued = {v for (v, st), i in items.items() if st == "dig" and i.status == "queued"}
-    assert queued == {"hi", "mid", "lo"}
+    # «lo» (3) is under burn_dig_min_score (4); dismissed cards are never dug.
+    assert queued == {"hi", "mid"}
     assert all(items[(v, "dig")].bypass_limit for v in queued)
+    cfg.set_value(store.sessions, "burn_dig_min_score", 0)
+    burn.queue_undug_cards(store.sessions)
+    assert _items(store)[("lo", "dig")].status == "queued"
+    assert ("trashed", "dig") not in _items(store)
+
+
+def test_plan_counts_what_a_burn_would_do(env):  # noqa: F811
+    store = env.store
+    _quota(store, 0.48, resets_in=timedelta(minutes=90))
+    for vid, score in (("a", 8), ("b", 4), ("c", 2)):
+        _add_video(store, vid, username="research")
+        _card(store, vid, score)
+    _watch(store, "mine", added_at=NOW, last_discover_at=NOW)
+    for i in range(3):
+        _add_video(store, f"m{i}", username="mine", posted_at=NOW - timedelta(days=40 + i))
+    queue.enqueue(store.sessions, "m0", "transcribe")
+    plan = burn.plan(store.sessions, now=NOW)
+    assert plan["undug"] == 2 and plan["dig_min_score"] == 4.0
+    assert plan["unprocessed"] == 2 and plan["channels"] == 1
+    assert plan["deep_listing"] == burn.DEEP_LISTING
+    assert plan["five_hour"] == 0.48 and 89 <= plan["minutes_left"] <= 91
+    # An old snapshot whose reset has passed: no reset time to show.
+    assert burn.plan(store.sessions, now=NOW + timedelta(hours=3))["minutes_left"] is None
+
+
+def test_status_progress_since_start(env):  # noqa: F811
+    store = env.store
+    for vid in ("before", "x1", "x2"):
+        _add_video(store, vid)
+    queue.enqueue(store.sessions, "before", "distill")
+    queue.finish(store.sessions, queue.claim(store.sessions, "distill").id)
+    assert burn.status(store.sessions)["progress"]["distilled"] == 0  # not burning
+    state = burn.start(store.sessions)
+    assert state["started_at"] and state["progress"]["distilled"] == 0
+    for vid in ("x1", "x2"):
+        queue.enqueue(store.sessions, vid, "distill")
+        queue.finish(store.sessions, queue.claim(store.sessions, "distill").id)
+    queue.enqueue(store.sessions, "x1", "dig")
+    queue.finish(store.sessions, queue.claim(store.sessions, "dig").id)
+    queue.enqueue(store.sessions, "x2", "transcribe")
+    progress = burn.status(store.sessions)["progress"]
+    assert (progress["distilled"], progress["dug"], progress["waiting"]) == (2, 1, 1)
 
 
 def test_tick_takes_older_videos_of_watched_channels_then_lists_deeper(env, monkeypatch):  # noqa: F811

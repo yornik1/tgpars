@@ -249,6 +249,31 @@ def test_failed_first_listing_keeps_backlog_for_later(env, monkeypatch):
     assert wc_id in retry
 
 
+def test_relisting_takes_only_the_newest_videos(env, monkeypatch):
+    store = env.store
+    _watch(store, added_at=NOW - timedelta(minutes=10), backlog_n=100)
+    limits = []
+    monkeypatch.setattr(service, "collect_channel",
+                        lambda st, ch, *, limit, **kw: limits.append(limit) or [])
+    pipeline.discover(store, now=NOW)  # first listing: the whole backlog
+    pipeline.discover(store, now=NOW, force=True)  # later: only the newest
+    assert limits == [103, pipeline.RELIST_MAX + 3]
+
+
+def test_queue_more_takes_next_unprocessed_newest_first(env):
+    store = env.store
+    wc_id = _watch(store, added_at=NOW - timedelta(minutes=10), last_discover_at=NOW)
+    for i in range(6):
+        _add_video(store, f"q{i}", posted_at=NOW - timedelta(days=30 + i), channel_index=i)
+    queue.enqueue(store.sessions, "q0", "transcribe")
+    assert pipeline.queue_more(store, wc_id, 3) == 3
+    items = _items(store)
+    assert sorted(vid for vid, _ in items) == ["q0", "q1", "q2", "q3"]
+    assert items[("q1", "transcribe")].priority == pipeline.BACKLOG_PRIORITY
+    assert pipeline.queue_more(store, wc_id, 10) == 2
+    assert pipeline.queue_more(store, 999, 3) == 0
+
+
 # --- stages on the fake Claude ------------------------------------------------------
 
 
@@ -706,3 +731,21 @@ def test_daily_limit_ignores_failed_calls(env):
         session.add(LLMCall(stage="dig", model="opus", ok=True))
         session.commit()
     assert pipeline.calls_today(store.sessions, "dig") == 1
+
+
+def test_youtube_order_puts_stale_indexes_after_the_latest_listing(env):
+    store = env.store
+    wc_id = _watch(store, "yt", "youtube", added_at=NOW - timedelta(days=30), last_discover_at=NOW)
+    old = NOW - timedelta(days=10)
+    # A deep listing 10 days ago: o0..o5 at indexes 0..5.
+    for i in range(6):
+        _add_video(store, f"o{i}", "yt", "youtube", channel_index=i, first_seen_at=old)
+    # Today's short relisting: three new videos at indexes 0..2 (o-indexes are now stale).
+    for i in range(3):
+        _add_video(store, f"n{i}", "yt", "youtube", channel_index=i, first_seen_at=NOW)
+    with store.sessions() as session:
+        for v in session.scalars(select(Video)):
+            v.last_seen_at = NOW if v.video_id.startswith("n") else old
+        session.commit()
+    assert pipeline.queue_more(store, wc_id, 3) == 3
+    assert sorted(vid for vid, _ in _items(store)) == ["n0", "n1", "n2"]

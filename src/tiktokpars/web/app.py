@@ -17,6 +17,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -27,17 +28,20 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from .. import service
 from ..config import Settings, load_settings
 from ..db.models import (
     Account,
     Analysis,
+    LLMCall,
     PipelineItem,
     QuotaSnapshot,
     Video,
     WatchedChannel,
+    as_utc,
     iso_utc,
 )
-from ..distill import burn, feed, queue
+from ..distill import burn, feed, pipeline, queue
 from ..distill import settings as cfg
 from ..distill.profile import read_profile, write_profile
 from ..distill.prompts import CATEGORY_LABELS
@@ -51,7 +55,7 @@ from ..service import (
     list_videos,
     transcribe,
 )
-from ..targets import parse_channel, parse_video
+from ..targets import Channel, parse_channel, parse_video
 
 log = logging.getLogger("tiktokpars.web")
 INDEX_HTML = Path(__file__).with_name("index.html")
@@ -192,8 +196,10 @@ def account_json(a: Account, count: int) -> dict[str, Any]:
 WORKER_ALIVE_S = 90
 PROFILE_MAX_CHARS = 20_000
 UNDO_KINDS = ("up", "down", "star")
-
-
+# «+ Добавить канал» estimate when there is no history yet.
+DEFAULT_TOKENS_PER_VIDEO = 15_000
+DEFAULT_SECONDS_PER_VIDEO = 60
+MAX_BACKLOG = pipeline.WHOLE_CHANNEL
 
 
 def quota_json(session: Session) -> dict[str, Any] | None:
@@ -240,6 +246,109 @@ def card_for(session: Session, video_id: str) -> dict[str, Any] | None:
     return None if card is None else feed.card_json(session, video, card)
 
 
+def _key(platform: str, username: str) -> str:
+    return f"{platform}:{username}"
+
+
+def unprocessed_query(wc: WatchedChannel):
+    """Listed videos of a channel that never entered the pipeline (as in burn)."""
+    return select(Video.video_id).where(
+        Video.platform == wc.platform, Video.username == wc.username,
+        Video.video_id.not_in(select(PipelineItem.video_id)))
+
+
+def channel_progress(session: Session) -> list[dict[str, Any]]:
+    """Per watched channel: listed videos, processed (text done or skipped), cards,
+    best score, videos waiting in the queues."""
+    rows = session.scalars(select(WatchedChannel).order_by(WatchedChannel.id)).all()
+    chan = Video.platform + ":" + Video.username
+
+    def grouped(query) -> dict[str, Any]:
+        return dict(session.execute(query.group_by(Video.platform, Video.username)).all())
+
+    listed = grouped(select(chan, func.count()))
+    processed = grouped(
+        select(chan, func.count(func.distinct(Video.video_id)))
+        .join(PipelineItem, PipelineItem.video_id == Video.video_id)
+        .where(PipelineItem.stage == "transcribe", PipelineItem.status.in_(("done", "skipped"))))
+    cards = grouped(
+        select(chan, func.count(func.distinct(Video.video_id)))
+        .join(Analysis, Analysis.video_id == Video.video_id)
+        .where(Analysis.kind == "distill", Analysis.useful.is_(True)))
+    best = grouped(
+        select(chan, func.max(Analysis.score))
+        .join(Analysis, Analysis.video_id == Video.video_id)
+        .where(Analysis.kind == "distill", Analysis.useful.is_(True)))
+    waiting = grouped(
+        select(chan, func.count(func.distinct(Video.video_id)))
+        .join(PipelineItem, PipelineItem.video_id == Video.video_id)
+        .where(PipelineItem.status.in_(("queued", "running"))))
+    unprocessed = grouped(
+        select(chan, func.count()).where(Video.video_id.not_in(select(PipelineItem.video_id))))
+    out = []
+    for w in rows:
+        k = _key(w.platform, w.username)
+        out.append({
+            "id": w.id, "platform": w.platform, "username": w.username,
+            "label": f"{w.platform}:@{w.username}", "added_at": iso_utc(w.added_at),
+            "backlog_n": w.backlog_n, "last_discover_at": iso_utc(w.last_discover_at),
+            "listed": listed.get(k, 0), "processed": processed.get(k, 0),
+            "cards": cards.get(k, 0), "best_score": best.get(k),
+            "waiting": waiting.get(k, 0), "in_queue": waiting.get(k, 0),
+            "unprocessed": unprocessed.get(k, 0),
+        })
+    return out
+
+
+def running_json(session: Session) -> list[dict[str, Any]]:
+    """What the worker is doing right now: stage + the video's headline or title."""
+    rows = session.execute(
+        select(PipelineItem, Video)
+        .outerjoin(Video, Video.video_id == PipelineItem.video_id)
+        .where(PipelineItem.status == "running")
+        .order_by(PipelineItem.updated_at.desc())
+    ).all()
+    heads = dict(session.execute(
+        select(Analysis.video_id, Analysis.headline).where(
+            Analysis.video_id.in_([i.video_id for i, _ in rows]), Analysis.kind == "distill")
+    ).all()) if rows else {}
+    return [{
+        "stage": i.stage, "video_id": i.video_id, "headline": heads.get(i.video_id),
+        "title": (v.title or (v.description or "")[:120]) if v else None,
+        "platform": v.platform if v else None, "username": v.username if v else None,
+    } for i, v in rows]
+
+
+def estimate_json(session: Session, n: int) -> dict[str, Any]:
+    """Average tokens and seconds per video from history (defaults without history)."""
+    tokens = (LLMCall.input_tokens + LLMCall.output_tokens + LLMCall.cache_create
+              + LLMCall.cache_read)
+    total, videos, llm_ms = session.execute(
+        select(func.sum(tokens), func.count(func.distinct(LLMCall.video_id)),
+               func.sum(LLMCall.duration_ms))
+        .where(LLMCall.stage.in_(("triage", "distill")), LLMCall.video_id.is_not(None))
+    ).one()
+    from_history = bool(videos)
+    per_video = round(total / videos) if videos else DEFAULT_TOKENS_PER_VIDEO
+    # Text lane throughput: gaps between consecutive finished transcriptions (a gap
+    # over 15 min is idle time, not work). The model lane runs in parallel.
+    done = [as_utc(t) for t in session.scalars(
+        select(PipelineItem.updated_at)
+        .where(PipelineItem.stage == "transcribe", PipelineItem.status.in_(("done", "skipped")))
+        .order_by(PipelineItem.updated_at.desc()).limit(200))]
+    gaps = sorted(g for a, b in pairwise(done)
+                  if 0 < (g := (a - b).total_seconds()) <= 900)
+    text_s = gaps[len(gaps) // 2] if gaps else None
+    llm_s = (llm_ms or 0) / 1000 / videos if videos else None
+    known = [x for x in (text_s, llm_s) if x]
+    seconds = round(max(known)) if known else DEFAULT_SECONDS_PER_VIDEO
+    return {
+        "n": n, "from_history": from_history,
+        "tokens_per_video": per_video, "seconds_per_video": seconds,
+        "tokens": per_video * n, "minutes": round(seconds * n / 60) if n else None,
+    }
+
+
 # --- app ------------------------------------------------------------------------
 
 
@@ -274,7 +383,11 @@ class FeedbackBody(BaseModel):
 class WatchBody(BaseModel):
     channel: str
     platform: str | None = None
-    backlog_n: int = 5
+    backlog_n: int = 5  # 0 = the whole channel
+
+
+class MoreBody(BaseModel):
+    n: int = 30
 
 
 class ProfileBody(BaseModel):
@@ -494,23 +607,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/feed")
     def feed_get(
-        view: Literal["today", "archive"] = "today",
+        view: Literal["feed", "today", "archive"] = "feed",
         category: str | None = None,
         q: str | None = None,
         rejected: int = 0,
         offset: int = 0,
         limit: int = 50,
     ) -> dict[str, Any]:
-        today_limit = cfg.get(sessions, "today_limit")
+        """``feed`` (main screen): {"new", "best", "weak"}; ``archive``: {"cards"}."""
         with sessions() as session:
-            if view == "today":
-                cards = feed.today(session, limit=today_limit,
-                                   min_score=cfg.get(sessions, "today_min_score"))
-            else:
-                cards = feed.archive(
-                    session, category=category or None, q=(q or "").strip() or None,
-                    rejected=bool(rejected), limit=max(1, min(limit, 200)), offset=max(0, offset),
-                )
+            if view != "archive":
+                data = feed.main_feed(
+                    session, limit=cfg.get(sessions, "today_limit"),
+                    min_score=cfg.get(sessions, "today_min_score"), category=category or None)
+                return {"view": "feed", **data, "categories": CATEGORY_LABELS}
+            cards = feed.archive(
+                session, category=category or None, q=(q or "").strip() or None,
+                rejected=bool(rejected), limit=max(1, min(limit, 200)), offset=max(0, offset),
+            )
         return {"view": view, "cards": cards, "categories": CATEGORY_LABELS}
 
     @app.get("/api/cards/{video_id}")
@@ -592,39 +706,110 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/watched")
     def watched_list() -> list[dict[str, Any]]:
         with sessions() as session:
-            rows = session.scalars(select(WatchedChannel).order_by(WatchedChannel.id)).all()
-            cards = dict(session.execute(
-                select(Video.platform + ":" + Video.username, func.count(func.distinct(Video.video_id)))
-                .join(Analysis, Analysis.video_id == Video.video_id)
-                .where(Analysis.kind == "distill", Analysis.useful.is_(True))
-                .group_by(Video.platform, Video.username)
-            ).all())
-            queued = dict(session.execute(
-                select(Video.platform + ":" + Video.username, func.count())
-                .join(PipelineItem, PipelineItem.video_id == Video.video_id)
-                .where(PipelineItem.status.in_(("queued", "running")))
-                .group_by(Video.platform, Video.username)
-            ).all())
-            return [{
-                "id": w.id, "platform": w.platform, "username": w.username,
-                "label": f"{w.platform}:@{w.username}", "added_at": iso_utc(w.added_at),
-                "backlog_n": w.backlog_n, "last_discover_at": iso_utc(w.last_discover_at),
-                "cards": cards.get(f"{w.platform}:{w.username}", 0),
-                "in_queue": queued.get(f"{w.platform}:{w.username}", 0),
-            } for w in rows]
+            return channel_progress(session)
+
+    @app.get("/api/watched/estimate")
+    def watched_estimate(n: int = 30) -> dict[str, Any]:
+        with sessions() as session:
+            return estimate_json(session, max(0, min(n, MAX_BACKLOG)))
+
+    def set_last_discover(wc_id: int, value: datetime | None) -> None:
+        with sessions() as session:
+            wc = session.get(WatchedChannel, wc_id)
+            if wc is not None:
+                wc.last_discover_at = value
+                session.commit()
+
+    def first_listing(wc_id: int, channel: Channel, limit: int) -> Job:
+        """Background job for a newly added channel: list it, queue its backlog.
+
+        While it runs, a marker keeps the daemon from a parallel first listing. The
+        channel counts as discovered only once the backlog is queued: if the job fails
+        or dies (or the server restarts), ``last_discover_at`` stays empty and the
+        daemon does the first listing with the backlog itself (the marker expires)."""
+        mark = pipeline.FIRST_LISTING_MARK.format(wc_id)
+        cfg.set_time(sessions, mark)
+
+        def run(job: Job) -> dict[str, Any]:
+            try:
+                results = service.collect_channel(store, channel, limit=limit)
+                if results and all(r.error for r in results):
+                    raise JobError("; ".join(r.error or "" for r in results))
+                queued = pipeline.queue_new_videos(store, wc_id, backlog=True)
+                set_last_discover(wc_id, datetime.now(UTC))
+            except BaseException:
+                set_last_discover(wc_id, None)
+                raise
+            finally:
+                cfg.set_time(sessions, mark, datetime(1970, 1, 1, tzinfo=UTC))
+            listed = max((r.videos for r in results if not r.error), default=0)
+            return {"platform": channel.platform, "username": channel.handle,
+                    "listed": listed, "queued": queued}
+
+        return jobs.submit("collect", f"watch:{channel.label}",
+                           f"Канал {channel.label}: список видео", run)
+
+    def more_job(wc_id: int, channel: Channel, limit: int | None, n: int) -> Job:
+        """Background job for «Разобрать ещё N»: list deeper only when ``limit`` is
+        given, then queue the next ``n`` unprocessed videos."""
+
+        def run(job: Job) -> dict[str, Any]:
+            results = service.collect_channel(store, channel, limit=limit) if limit else []
+            failed = bool(results) and all(r.error for r in results)
+            queued = pipeline.queue_more(store, wc_id, n)
+            if failed and not queued:
+                raise JobError("; ".join(r.error or "" for r in results))
+            listed = max((r.videos for r in results if not r.error), default=0)
+            return {"platform": channel.platform, "username": channel.handle,
+                    "listed": listed, "queued": queued}
+
+        # Its own key: a running first listing must not swallow this request.
+        return jobs.submit("collect", f"watch-more:{channel.label}",
+                           f"Канал {channel.label}: ещё {n}", run)
 
     @app.post("/api/watched")
     def watched_add(body: WatchBody) -> dict[str, Any]:
         channel = parse_watch(body)
+        n = max(0, min(body.backlog_n, MAX_BACKLOG))
         with sessions() as session:
             existing = session.scalar(select(WatchedChannel).where(
                 WatchedChannel.platform == channel.platform, WatchedChannel.username == channel.handle))
             if existing is None:
-                session.add(WatchedChannel(platform=channel.platform, username=channel.handle,
-                                           backlog_n=max(0, min(body.backlog_n, 50))))
+                wc = WatchedChannel(platform=channel.platform, username=channel.handle,
+                                    backlog_n=n or MAX_BACKLOG)
+                session.add(wc)
                 session.commit()
-        return {"platform": channel.platform, "username": channel.handle,
-                "label": channel.label, "added": existing is None}
+                wc_id = wc.id
+        out = {"platform": channel.platform, "username": channel.handle,
+               "label": channel.label, "added": existing is None}
+        if existing is None:
+            out["job"] = first_listing(wc_id, channel, n).public()
+        return out
+
+    @app.post("/api/watched/{wc_id}/more")
+    def watched_more(wc_id: int, body: MoreBody | None = None) -> dict[str, Any]:
+        n = max(1, min((body or MoreBody()).n, MAX_BACKLOG))
+        with sessions() as session:
+            wc = session.get(WatchedChannel, wc_id)
+            if wc is None:
+                raise HTTPException(404, f"channel {wc_id} is not in the feed")
+            channel = Channel(wc.platform, wc.username)
+            listed = session.scalar(select(func.count()).select_from(Video).where(
+                Video.platform == wc.platform, Video.username == wc.username)) or 0
+            unprocessed = session.scalar(
+                select(func.count()).select_from(unprocessed_query(wc).subquery())) or 0
+        # List (deeper) only when the already-listed videos do not cover the request
+        # and the listing can still grow: every listing of TikTok risks a ban.
+        limit = min(listed + n, MAX_BACKLOG) if unprocessed < n and listed < MAX_BACKLOG else None
+        job = more_job(wc_id, channel, limit, n)
+        return {"id": wc_id, "n": n, "limit": limit, "job": job.public()}
+
+    @app.post("/api/watched/queue-all")
+    def watched_queue_all() -> dict[str, Any]:
+        """«Разобрать все»: queue every listed, never-processed video of the feed's channels."""
+        with sessions() as session:
+            ids = list(session.scalars(select(WatchedChannel.id)))
+        return {"queued": sum(pipeline.queue_more(store, i, MAX_BACKLOG) for i in ids)}
 
     @app.delete("/api/watched")
     def watched_remove(body: WatchBody) -> dict[str, Any]:
@@ -680,6 +865,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             watched = session.scalar(select(func.count()).select_from(WatchedChannel))
         return {"counts": queue.counts(sessions), "quota": quota, "watched": watched,
                 "burn": burn.status(sessions), **worker_json(sessions)}
+
+    @app.get("/api/overview")
+    def overview() -> dict[str, Any]:
+        """Everything the two status lines of «Лента» need, in one request."""
+        with sessions() as session:
+            quota = quota_json(session)
+            channels = channel_progress(session)
+            running = running_json(session)
+        counts = queue.counts(sessions)
+        waiting = sum(row.get("queued", 0) for row in counts.values())
+        errors = sum(row.get("error", 0) for row in counts.values())
+        last = cfg.get_time(sessions, cfg.LAST_DISCOVER_AT)
+        return {
+            **worker_json(sessions), "quota": quota, "burn": burn.status(sessions),
+            "channels": channels, "running": running, "waiting": waiting, "errors": errors,
+            "unprocessed": sum(c["unprocessed"] for c in channels),
+            "last_discover_at": iso_utc(last),
+            "discover_every_min": cfg.get(sessions, "discover_every_min"),
+        }
+
+    @app.get("/api/burn/plan")
+    def burn_plan() -> dict[str, Any]:
+        return burn.plan(sessions)
 
     @app.post("/api/burn/start")
     def burn_start() -> dict[str, Any]:

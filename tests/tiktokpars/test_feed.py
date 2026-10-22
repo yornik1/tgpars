@@ -27,10 +27,12 @@ def add_video(s, vid, *, age=timedelta(hours=2), posted=True):
     ))
 
 
-def add_card(s, vid, score, *, cluster=None, useful=True, category="ai_tools", kind="distill"):
+def add_card(s, vid, score, *, cluster=None, useful=True, category="ai_tools", kind="distill",
+             made=timedelta(hours=1)):
     s.add(Analysis(
         video_id=vid, kind=kind, json=json.dumps({"headline": f"h{vid}", "theses": ["t"]}),
         useful=useful, category=category, score=score, headline=f"h{vid}", cluster_id=cluster,
+        created_at=NOW - made,
     ))
 
 
@@ -40,7 +42,7 @@ def stage_status(sessions, vid, stage):
             PipelineItem.video_id == vid, PipelineItem.stage == stage))
 
 
-def test_today_limit_order_window_and_clusters(sessions):
+def test_new_findings_limit_order_window_and_clusters(sessions):
     with sessions() as s:
         for i in range(14):
             add_video(s, f"v{i}")
@@ -50,32 +52,76 @@ def test_today_limit_order_window_and_clusters(sessions):
         add_card(s, "d1", 9.5, cluster=7)
         add_video(s, "d2")
         add_card(s, "d2", 6, cluster=7)
-        # Old video (backlog) and a useless card never reach "Сегодня".
-        add_video(s, "old", age=timedelta(days=5))
-        add_card(s, "old", 10, cluster=1)
+        # A card made 3 days ago and a useless card are not new findings.
+        add_video(s, "stale")
+        add_card(s, "stale", 10, cluster=1, made=timedelta(days=3))
         add_video(s, "bad")
         add_card(s, "bad", 10, useful=False, cluster=2)
         s.commit()
-        cards = feed.today(s, limit=10, now=NOW)
+        cards = feed.new_findings(s, limit=10, now=NOW)
     assert len(cards) == 10
     assert cards[0]["video_id"] == "d1" and cards[0]["similar"] == 1
     ids = {c["video_id"] for c in cards}
-    assert "d2" not in ids and "old" not in ids and "bad" not in ids
+    assert "d2" not in ids and "stale" not in ids and "bad" not in ids
     scores = [c["score"] for c in cards]
     assert scores == sorted(scores, reverse=True)
 
 
-def test_today_uses_first_seen_when_no_post_date(sessions):
+def test_new_findings_go_by_card_date_not_video_date(sessions):
+    """«🔥» digs up a year-old video: its fresh card is news."""
     with sessions() as s:
-        add_video(s, "yt", posted=False)
-        add_card(s, "yt", 5)
-        add_video(s, "yt_old", posted=False, age=timedelta(days=3))
-        add_card(s, "yt_old", 9)
+        add_video(s, "old_video", age=timedelta(days=365))
+        add_card(s, "old_video", 7, made=timedelta(minutes=10))
+        add_video(s, "fresh_video_old_card")
+        add_card(s, "fresh_video_old_card", 9, made=timedelta(days=5))
+        add_video(s, "yt", posted=False, age=timedelta(days=30))
+        add_card(s, "yt", 6)
         s.commit()
-        assert [c["video_id"] for c in feed.today(s, now=NOW)] == ["yt"]
+        ids = [c["video_id"] for c in feed.new_findings(s, now=NOW)]
+        assert ids == ["old_video", "yt"]
+        since = [c["video_id"] for c in feed.new_findings(s, since=NOW - timedelta(days=6))]
+        assert since == ["fresh_video_old_card", "old_video", "yt"]
 
 
-def test_down_and_trash_hide_from_today(sessions):
+def test_best_existing_fills_the_screen(sessions):
+    with sessions() as s:
+        add_video(s, "new1")
+        add_card(s, "new1", 6, cluster=1)
+        # Old cards: the best one of each cluster, no score floor, new ones excluded.
+        for vid, score, cluster in (("o1", 8, 2), ("o2", 9, 2), ("o3", 3, 3), ("o4", 5, 1)):
+            add_video(s, vid, age=timedelta(days=20))
+            add_card(s, vid, score, cluster=cluster, made=timedelta(days=20))
+        s.commit()
+        new = feed.new_findings(s, now=NOW)
+        assert [c["video_id"] for c in new] == ["new1"]
+        best = feed.best_existing(s, exclude=new)
+        assert [c["video_id"] for c in best] == ["o2", "o3"]  # o4 shares new1's cluster
+        assert best[0]["similar"] == 1
+        main = feed.main_feed(s, now=NOW)
+        assert [c["video_id"] for c in main["new"]] == ["new1"]
+        assert [c["video_id"] for c in main["best"]] == ["o2", "o3"] and main["weak"] is False
+
+
+def test_main_feed_without_best_when_enough_new_and_weak_flag(sessions):
+    with sessions() as s:
+        for i in range(3):
+            add_video(s, f"n{i}")
+            add_card(s, f"n{i}", 6, cluster=10 + i)
+        add_video(s, "old")
+        add_card(s, "old", 9, cluster=99, made=timedelta(days=9))
+        s.commit()
+        main = feed.main_feed(s, now=NOW)
+        assert len(main["new"]) == 3 and main["best"] == []
+    with sessions() as s:
+        for vid in ("n0", "n1", "n2", "old"):
+            s.query(Analysis).filter_by(video_id=vid).update({"score": 3, "created_at": NOW - timedelta(days=9)})
+        s.commit()
+        main = feed.main_feed(s, now=NOW)
+        assert main["new"] == [] and len(main["best"]) == 4 and main["weak"] is True
+        assert feed.main_feed(s, category="money", now=NOW) == {"new": [], "best": [], "weak": False}
+
+
+def test_down_and_trash_hide_from_the_feed(sessions):
     with sessions() as s:
         for vid in ("a", "b", "c"):
             add_video(s, vid)
@@ -84,7 +130,8 @@ def test_down_and_trash_hide_from_today(sessions):
     feed.apply_feedback(sessions, "a", "down")
     feed.apply_feedback(sessions, "b", "trash")
     with sessions() as s:
-        assert [c["video_id"] for c in feed.today(s, now=NOW)] == ["c"]
+        assert [c["video_id"] for c in feed.new_findings(s, now=NOW)] == ["c"]
+        assert feed.best_existing(s) == [c for c in feed.best_existing(s) if c["video_id"] == "c"]
 
 
 def test_up_on_rejected_queues_distill(sessions):
@@ -221,12 +268,32 @@ def test_star_on_rejected_card_queues_dig(sessions):
     assert feed.apply_feedback(sessions, "rej", "poc")["enqueued"] == ["poc"]
 
 
-def test_today_min_score_keeps_weak_cards_in_archive(sessions):
+def test_min_score_keeps_weak_new_cards_in_archive(sessions):
     with sessions() as s:
         add_video(s, "weak")
         add_card(s, "weak", 2)
         add_video(s, "good")
         add_card(s, "good", 6)
         s.commit()
-        assert [c["video_id"] for c in feed.today(s, min_score=5, now=NOW)] == ["good"]
+        assert [c["video_id"] for c in feed.new_findings(s, min_score=5, now=NOW)] == ["good"]
         assert {c["video_id"] for c in feed.archive(s)} == {"weak", "good"}
+
+
+def test_dismissing_a_card_hides_its_whole_cluster(sessions):
+    with sessions() as s:
+        for vid, score in (("d1", 9), ("d2", 7)):
+            add_video(s, vid)
+            add_card(s, vid, score, cluster=5)
+        add_video(s, "old")
+        add_card(s, "old", 6, cluster=5, made=timedelta(days=9))
+        add_video(s, "other")
+        add_card(s, "other", 3, cluster=6)
+        s.commit()
+    feed.apply_feedback(sessions, "d1", "down")
+    with sessions() as s:
+        main = feed.main_feed(s, now=NOW)
+        shown = [c["video_id"] for c in main["new"] + main["best"]]
+        assert shown == ["other"]  # neither d2 nor the old one replaces the dismissed d1
+    feed.undo_feedback(sessions, "d1", "down")
+    with sessions() as s:
+        assert feed.new_findings(s, now=NOW)[0]["video_id"] == "d1"

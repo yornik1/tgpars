@@ -1,9 +1,10 @@
-"""«🔥 Жечь до лимита»: spend the current 5-hour subscription window on purpose.
+"""«🔥 Потратить остаток»: spend the current 5-hour subscription window on purpose.
 
 While burn mode is on (until the window resets or reaches ``burn_cap``):
   * daily limits are ignored;
   * when the queues run dry, work is added in this order:
-      1. Opus dig for every useful card that has no dig yet (best score first);
+      1. Opus dig for every useful card scored at least ``burn_dig_min_score``
+         that has no dig yet (best score first);
       2. older videos of the watched channels (already listed ones first, then a
          deeper listing of each channel, once per burn);
   * a dig that says «стоит PoC» queues the prototype by itself.
@@ -19,11 +20,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from .. import service
 from ..db.models import (
     Analysis,
+    Feedback,
     PipelineItem,
     PipelineSetting,
     QuotaSnapshot,
@@ -38,6 +40,7 @@ from . import settings as cfg
 log = logging.getLogger("tiktokpars.distill.burn")
 
 UNTIL = "burn_until"
+STARTED = "burn_started_at"
 LISTED = "burn_listed"  # burn session id whose deeper channel listing was done
 WINDOW = timedelta(hours=5)
 REFILL_WHEN_BELOW = 2  # keep at least this many items waiting in a lane
@@ -59,15 +62,40 @@ def until(sessions: Any) -> datetime | None:
     return cfg.get_time(sessions, UNTIL)
 
 
+def _done_since(sessions: Any, since: datetime | None) -> dict[str, int]:
+    """Stages finished since ``since``: {stage: n} (empty without a start time)."""
+    if since is None:
+        return {}
+    with sessions() as session:
+        return dict(session.execute(
+            select(PipelineItem.stage, func.count())
+            .where(PipelineItem.status == "done", PipelineItem.updated_at >= since)
+            .group_by(PipelineItem.stage)
+        ).all())
+
+
 def status(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     end = until(sessions)
     snap = latest_quota(sessions)
+    active = bool(end and end > now)
+    started = cfg.get_time(sessions, STARTED)
+    done = _done_since(sessions, started) if active else {}
     return {
-        "active": bool(end and end > now),
+        "active": active,
         "until": end.isoformat() if end else None,
+        "started_at": started.isoformat() if started else None,
         "cap": cfg.get(sessions, "burn_cap"),
         "five_hour": snap.five_hour if snap else None,
+        # Progress since the start: videos turned into cards, web checks, prototypes.
+        "progress": {
+            "transcribed": done.get("transcribe", 0),
+            "distilled": done.get("distill", 0),
+            "dug": done.get("dig", 0),
+            "poc": done.get("poc", 0),
+            "waiting": _waiting(sessions, ("transcribe", "triage", "distill")) if active else 0,
+            "waiting_dig": _waiting(sessions, ("dig", "poc")) if active else 0,
+        },
     }
 
 
@@ -83,6 +111,7 @@ def start(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
     reset = as_utc(snap.five_hour_resets_at) if snap else None
     end = reset if reset and now < reset <= now + WINDOW else now + WINDOW
     cfg.set_time(sessions, UNTIL, end)
+    cfg.set_time(sessions, STARTED, now)
     return status(sessions, now)
 
 
@@ -98,31 +127,72 @@ def _waiting(sessions: Any, stages: tuple[str, ...]) -> int:
         ) or 0
 
 
+def _undug(min_score: float):
+    """Useful cards scored at least ``min_score`` with no dig row and not dismissed."""
+    has_dig = select(PipelineItem.video_id).where(
+        or_(PipelineItem.stage == "dig", PipelineItem.status == "removed"))
+    dismissed = select(Feedback.video_id).where(Feedback.kind.in_(("down", "trash")))
+    return (
+        select(Analysis.video_id)
+        .join(Video, Video.video_id == Analysis.video_id)
+        .where(Analysis.kind == "distill", Analysis.useful.is_(True),
+               func.coalesce(Analysis.score, 0) >= min_score,
+               Analysis.video_id.not_in(has_dig), Analysis.video_id.not_in(dismissed))
+    )
+
+
 def queue_undug_cards(sessions: Any, limit: int = REFILL_BATCH) -> int:
-    """Dig useful cards that were never dug (best score first)."""
+    """Dig useful cards (score ≥ ``burn_dig_min_score``) that were never dug, best first."""
+    min_score = cfg.get(sessions, "burn_dig_min_score")
     with sessions() as session:
-        has_dig = select(PipelineItem.video_id).where(PipelineItem.stage == "dig")
         ids = session.scalars(
-            select(Analysis.video_id)
-            .join(Video, Video.video_id == Analysis.video_id)
-            .where(Analysis.kind == "distill", Analysis.useful.is_(True),
-                   Analysis.video_id.not_in(has_dig))
-            .order_by(Analysis.score.desc().nulls_last())
-            .limit(limit)
+            _undug(min_score).order_by(Analysis.score.desc().nulls_last()).limit(limit)
         ).all()
     return sum(queue.enqueue(sessions, vid, "dig", priority=BURN_PRIORITY, bypass_limit=True)
                for vid in ids)
 
 
+def _unprocessed():
+    """Listed videos of watched channels that never entered the pipeline."""
+    known = select(PipelineItem.video_id)
+    return (
+        select(Video.video_id)
+        .join(WatchedChannel, (WatchedChannel.platform == Video.platform)
+              & (WatchedChannel.username == Video.username))
+        .where(Video.video_id.not_in(known))
+    )
+
+
+def plan(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
+    """What a burn would do now: shown in the «🔥 Потратить остаток» dialog."""
+    now = now or datetime.now(UTC)
+    min_score = cfg.get(sessions, "burn_dig_min_score")
+    snap = latest_quota(sessions)
+    reset = as_utc(snap.five_hour_resets_at) if snap else None
+    if reset is not None and reset <= now:
+        reset = None  # an old snapshot: the window has already reset
+    with sessions() as session:
+        undug = session.scalar(select(func.count()).select_from(_undug(min_score).subquery())) or 0
+        unprocessed = session.scalar(select(func.count()).select_from(_unprocessed().subquery())) or 0
+        channels = session.scalar(select(func.count()).select_from(WatchedChannel)) or 0
+    return {
+        "undug": undug,
+        "dig_min_score": min_score,
+        "unprocessed": unprocessed,
+        "channels": channels,
+        "deep_listing": DEEP_LISTING,
+        "five_hour": snap.five_hour if snap else None,
+        "resets_at": reset.isoformat() if reset else None,
+        "minutes_left": round((reset - now).total_seconds() / 60) if reset else None,
+        "cap": cfg.get(sessions, "burn_cap"),
+    }
+
+
 def queue_older_videos(sessions: Any, limit: int = REFILL_BATCH) -> int:
     """Transcribe already-listed videos of watched channels that never entered the pipeline."""
     with sessions() as session:
-        known = select(PipelineItem.video_id)
         rows = session.execute(
-            select(Video.video_id)
-            .join(WatchedChannel, (WatchedChannel.platform == Video.platform)
-                  & (WatchedChannel.username == Video.username))
-            .where(Video.video_id.not_in(known))
+            _unprocessed()
             .order_by(func.coalesce(Video.posted_at, Video.first_seen_at).desc())
             .limit(limit)
         ).scalars().all()

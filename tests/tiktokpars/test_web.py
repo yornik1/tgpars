@@ -38,7 +38,7 @@ def _client(tmp_path, monkeypatch):
 
 def test_collect_then_list(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
-    assert "Видео-парсер" in client.get("/").text
+    assert "Лента полезного" in client.get("/").text
 
     job = client.post("/api/collect", json={"channel": "yt:@demo", "limit": 3}).json()
     assert job["platform"] == "youtube" and job["username"] == "demo"
@@ -187,14 +187,25 @@ def _stage(client, vid, stage):
             PipelineItem.video_id == vid, PipelineItem.stage == stage))
 
 
-def test_feed_today_respects_limit_setting(tmp_path, monkeypatch):
+def _ids(cards):
+    return [c["video_id"] for c in cards]
+
+
+def _shown(client):
+    data = client.get("/api/feed").json()
+    return _ids(data["new"]) + _ids(data["best"])
+
+
+def test_feed_new_respects_limit_setting(tmp_path, monkeypatch):
     client = _feed_client(tmp_path, monkeypatch, n=12)
     data = client.get("/api/feed").json()
-    assert data["view"] == "today" and len(data["cards"]) == 10  # default today_limit
+    assert data["view"] == "feed" and len(data["new"]) == 10  # default today_limit
+    assert data["best"] == [] and data["weak"] is False
     assert data["categories"]["ai_tools"] == "AI-инструменты"
     assert client.put("/api/pipeline/settings", json={"today_limit": 3}).status_code == 200
-    cards = client.get("/api/feed", params={"view": "today"}).json()["cards"]
-    assert [c["video_id"] for c in cards] == ["v11", "v10", "v9"]  # best score first
+    data = client.get("/api/feed", params={"view": "today"}).json()  # old name still works
+    cards = data["new"]
+    assert _ids(cards) == ["v11", "v10", "v9"]  # best score first
     card = cards[0]
     assert card["headline"] == "h v11" and card["card"]["theses"] == ["t1", "t2"]
     assert card["feedback"] == [] and card["stages"] == {}
@@ -208,7 +219,8 @@ def test_feed_archive_filters(tmp_path, monkeypatch):
         _seed_video(s, "rej")
         _seed_card(s, "rej", 1, useful=False, kind="triage", category="entertainment")
         s.commit()
-    assert "old" not in [c["video_id"] for c in client.get("/api/feed").json()["cards"]]
+    # The card about a month-old video was made just now: it is a new finding.
+    assert "old" in _ids(client.get("/api/feed").json()["new"])
     archive = client.get("/api/feed", params={"view": "archive"}).json()["cards"]
     assert {c["video_id"] for c in archive} == {"v0", "v1", "v2", "old"}
     money = client.get("/api/feed", params={"view": "archive", "category": "money"}).json()["cards"]
@@ -245,12 +257,12 @@ def test_feedback_buttons_through_api(tmp_path, monkeypatch):
     # 👍 on a filtered-out video: distill queued.
     assert post("rej", "up").json()["enqueued"] == ["distill"]
     assert _stage(client, "rej", "distill") == "queued"
-    # 👎 replaces 👍 and takes the card out of «Сегодня»; undo brings it back.
+    # 👎 replaces 👍 and takes the card out of the feed; undo brings it back.
     assert post("v0", "down").json()["card"]["feedback"] == ["down"]
-    assert "v0" not in [c["video_id"] for c in client.get("/api/feed").json()["cards"]]
+    assert "v0" not in _shown(client)
     undo = client.delete("/api/cards/v0/feedback/down").json()
     assert undo["undone"] is True and undo["card"]["feedback"] == []
-    assert "v0" in [c["video_id"] for c in client.get("/api/feed").json()["cards"]]
+    assert "v0" in _shown(client)
     # ⭐: dig queued past the daily limit; the card shows the stage badge data.
     res = post("v1", "star").json()
     assert res["enqueued"] == ["dig"] and res["card"]["stages"]["dig"]["status"] == "queued"
@@ -261,7 +273,7 @@ def test_feedback_buttons_through_api(tmp_path, monkeypatch):
     # 🗑: every stage of the video removed, gone from the feed.
     res = post("v1", "trash").json()
     assert res["removed"] >= 1 and _stage(client, "v1", "dig") == "removed"
-    assert "v1" not in [c["video_id"] for c in client.get("/api/feed").json()["cards"]]
+    assert "v1" not in _shown(client)
     # Errors.
     assert post("v0", "love").status_code == 400
     assert post("missing", "up").status_code == 404
@@ -311,9 +323,13 @@ def test_queues_list_remove_restore_retry(tmp_path, monkeypatch):
 def test_watched_add_list_remove(tmp_path, monkeypatch):
     client = _feed_client(tmp_path, monkeypatch)
     res = client.post("/api/watched", json={"channel": "@Demo"}).json()
-    assert res == {"platform": "tiktok", "username": "demo", "label": "tiktok:@demo", "added": True}
-    assert client.post("/api/watched", json={"channel": "demo"}).json()["added"] is False
-    client.post("/api/watched", json={"channel": "veritasium", "platform": "youtube", "backlog_n": 2})
+    assert {k: res[k] for k in ("platform", "username", "label", "added")} == {
+        "platform": "tiktok", "username": "demo", "label": "tiktok:@demo", "added": True}
+    _wait(client, res["job"]["id"])
+    again = client.post("/api/watched", json={"channel": "demo"}).json()
+    assert again["added"] is False and "job" not in again
+    _wait(client, client.post("/api/watched", json={
+        "channel": "veritasium", "platform": "youtube", "backlog_n": 2}).json()["job"]["id"])
     rows = client.get("/api/watched").json()
     assert [r["label"] for r in rows] == ["tiktok:@demo", "youtube:@veritasium"]
     assert rows[0]["cards"] == 3 and rows[0]["backlog_n"] == 5 and rows[1]["backlog_n"] == 2
@@ -322,6 +338,161 @@ def test_watched_add_list_remove(tmp_path, monkeypatch):
     assert client.request("DELETE", "/api/watched", json={"channel": "yt:@veritasium"}).json()["removed"] is False
     assert [r["label"] for r in client.get("/api/watched").json()] == ["tiktok:@demo"]
     assert client.post("/api/watched", json={"channel": "not a handle!"}).status_code == 400
+
+
+def _fake_channel(monkeypatch, total, calls):
+    """collect_channel stand-in: a channel of ``total`` videos, listed up to ``limit``."""
+    from datetime import UTC, datetime, timedelta
+
+    from tiktokpars.db.models import Video
+
+    def collect(store, channel, *, limit, **kwargs):
+        calls.append(limit)
+        now = datetime.now(UTC)
+        with store.sessions() as s:
+            for i in range(min(limit or total, total)):
+                vid = f"{channel.handle}-{i:03d}"
+                if s.get(Video, vid) is None:
+                    s.add(Video(video_id=vid, platform=channel.platform, username=channel.handle,
+                                url=f"https://example.com/{vid}", posted_at=now - timedelta(days=i + 10),
+                                first_seen_at=now, channel_index=i))
+            s.commit()
+        return [service.CollectResult(channel, "fake", videos=min(limit or total, total))]
+
+    monkeypatch.setattr(service, "collect_channel", collect)
+
+
+def _queued(client, username):
+    from sqlalchemy import select
+
+    from tiktokpars.db.models import PipelineItem, Video
+
+    with client.app.state.store.sessions() as s:
+        return sorted(s.scalars(select(PipelineItem.video_id).join(
+            Video, Video.video_id == PipelineItem.video_id).where(Video.username == username)))
+
+
+def test_watched_backlog_lists_and_queues_in_background(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    calls = []
+    _fake_channel(monkeypatch, 50, calls)
+    res = client.post("/api/watched", json={"channel": "@chan", "backlog_n": 30}).json()
+    job = _wait(client, res["job"]["id"])
+    assert job["status"] == "done" and job["result"]["queued"] == 30 and calls == [30]
+    assert _queued(client, "chan") == [f"chan-{i:03d}" for i in range(30)]
+    row = client.get("/api/watched").json()[0]
+    assert (row["listed"], row["processed"], row["waiting"], row["backlog_n"]) == (30, 0, 30, 30)
+    assert row["last_discover_at"]  # the daemon does not redo the first listing
+
+    # «Разобрать ещё 30»: list deeper (30 listed + 30), queue the next 20 that exist.
+    more = client.post(f"/api/watched/{row['id']}/more", json={"n": 30}).json()
+    assert more["limit"] == 60
+    job = _wait(client, more["job"]["id"])
+    assert job["result"]["queued"] == 20 and calls == [30, 60]
+    assert len(_queued(client, "chan")) == 50
+    assert client.post("/api/watched/999/more", json={"n": 30}).status_code == 404
+
+    # The whole channel: limit 0 = no limit.
+    res = client.post("/api/watched", json={"channel": "@all", "backlog_n": 0}).json()
+    job = _wait(client, res["job"]["id"])
+    assert calls[-1] == 0 and job["result"]["queued"] == 50
+    assert client.get("/api/watched").json()[1]["backlog_n"] == 2000
+
+
+def test_watched_failed_first_listing_leaves_backlog_to_the_daemon(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+
+    def broken(store, channel, *, limit, **kwargs):
+        r = service.CollectResult(channel, "fake")
+        r.error = "blocked"
+        return [r]
+
+    monkeypatch.setattr(service, "collect_channel", broken)
+    job = _wait(client, client.post("/api/watched", json={"channel": "@x", "backlog_n": 5}).json()["job"]["id"])
+    assert job["status"] == "error" and "blocked" in job["error"]
+    assert client.get("/api/watched").json()[0]["last_discover_at"] is None
+
+
+def test_queue_all_takes_every_listed_video(tmp_path, monkeypatch):
+    from tiktokpars.targets import Channel
+
+    client = _client(tmp_path, monkeypatch)
+    _fake_channel(monkeypatch, 12, [])
+    _wait(client, client.post("/api/watched", json={"channel": "@c", "backlog_n": 5}).json()["job"]["id"])
+    assert client.get("/api/overview").json()["unprocessed"] == 0  # 5 listed, 5 queued
+    service.collect_channel(client.app.state.store, Channel("tiktok", "c"), limit=12)
+    assert client.get("/api/overview").json()["unprocessed"] == 7
+    assert client.post("/api/watched/queue-all").json()["queued"] == 7
+    assert client.post("/api/watched/queue-all").json()["queued"] == 0
+    assert len(_queued(client, "c")) == 12
+
+
+def test_estimate_defaults_and_history(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from tiktokpars.db.models import LLMCall, PipelineItem
+    from tiktokpars.web.app import DEFAULT_SECONDS_PER_VIDEO, DEFAULT_TOKENS_PER_VIDEO
+
+    client = _feed_client(tmp_path, monkeypatch)
+    est = client.get("/api/watched/estimate", params={"n": 30}).json()
+    assert est["from_history"] is False and est["n"] == 30
+    assert est["tokens_per_video"] == DEFAULT_TOKENS_PER_VIDEO
+    assert est["tokens"] == 30 * DEFAULT_TOKENS_PER_VIDEO
+    assert est["minutes"] == round(30 * DEFAULT_SECONDS_PER_VIDEO / 60)
+    now = datetime.now(UTC)
+    with client.app.state.store.sessions() as s:
+        s.add(LLMCall(video_id="v0", stage="distill", model="sonnet", input_tokens=8000,
+                      output_tokens=2000, duration_ms=20_000))
+        s.add(LLMCall(video_id="v1", stage="triage", model="haiku", input_tokens=3000,
+                      duration_ms=4_000))
+        s.add(LLMCall(video_id="v1", stage="distill", model="sonnet", input_tokens=7000,
+                      duration_ms=16_000))
+        s.add(LLMCall(video_id="v1", stage="dig", model="opus", input_tokens=99_000))  # not per video
+        for i, gap in enumerate((0, 90, 180, 270)):
+            s.add(PipelineItem(video_id=f"t{i}", stage="transcribe", status="done",
+                               updated_at=now - timedelta(seconds=gap)))
+        s.commit()
+    est = client.get("/api/watched/estimate", params={"n": 10}).json()
+    assert est["from_history"] is True and est["tokens_per_video"] == 10_000
+    assert est["seconds_per_video"] == 90  # whisper lane (90 s) is slower than the model (20 s)
+    assert est["tokens"] == 100_000 and est["minutes"] == 15
+    assert client.get("/api/watched/estimate", params={"n": 0}).json()["minutes"] is None
+
+
+def test_overview_progress_numbers(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from tiktokpars.db.models import PipelineItem, QuotaSnapshot, WatchedChannel
+    from tiktokpars.distill import queue
+
+    client = _feed_client(tmp_path, monkeypatch, n=4)  # demo: v0..v3, cards scored 5..8
+    sessions = client.app.state.store.sessions
+    with sessions() as s:
+        s.add(WatchedChannel(platform="tiktok", username="demo"))
+        s.add(PipelineItem(video_id="v0", stage="transcribe", status="done"))
+        s.add(PipelineItem(video_id="v1", stage="transcribe", status="skipped", error="нет речи"))
+        s.add(PipelineItem(video_id="v2", stage="transcribe", status="done"))
+        s.add(PipelineItem(video_id="v2", stage="distill", status="running"))
+        s.add(QuotaSnapshot(five_hour=0.52, seven_day=0.62,
+                            five_hour_resets_at=datetime.now(UTC) + timedelta(hours=2)))
+        s.commit()
+    queue.enqueue(sessions, "v3", "transcribe")
+    ov = client.get("/api/overview").json()
+    ch = ov["channels"][0]
+    assert (ch["listed"], ch["processed"], ch["cards"], ch["best_score"], ch["waiting"]) == (4, 3, 4, 8.0, 2)
+    assert ov["running"] == [{"stage": "distill", "video_id": "v2", "headline": "h v2",
+                              "title": "title v2", "platform": "tiktok", "username": "demo"}]
+    assert ov["waiting"] == 1 and ov["errors"] == 0 and ov["worker_alive"] is False
+    assert ov["quota"]["five_hour"] == 0.52 and ov["quota"]["five_hour_resets_at"]
+    assert ov["burn"]["active"] is False and "progress" in ov["burn"]
+
+
+def test_burn_plan_endpoint(tmp_path, monkeypatch):
+    client = _feed_client(tmp_path, monkeypatch)  # cards scored 5, 6, 7
+    assert client.put("/api/pipeline/settings", json={"burn_dig_min_score": 6}).status_code == 200
+    plan = client.get("/api/burn/plan").json()
+    assert plan["undug"] == 2 and plan["dig_min_score"] == 6 and plan["minutes_left"] is None
+    assert client.put("/api/pipeline/settings", json={"burn_dig_min_score": 11}).status_code == 400
 
 
 def test_settings_validation(tmp_path, monkeypatch):
@@ -400,7 +571,7 @@ def test_card_text_is_data_and_page_escapes_it(tmp_path, monkeypatch):
         _seed_video(s, "x")
         _seed_card(s, "x", 9, headline=evil, extra={"tools": [{"name": evil, "url": "javascript:alert(1)"}]})
         s.commit()
-    card = client.get("/api/feed").json()["cards"][0]
+    card = client.get("/api/feed").json()["new"][0]
     assert card["headline"] == evil and card["card"]["tools"][0]["url"] == "javascript:alert(1)"
 
     html = INDEX_HTML.read_text(encoding="utf-8")
@@ -443,6 +614,166 @@ def test_burn_start_stop_and_status(tmp_path, monkeypatch):
     assert on["active"] and on["until"]
     assert client.get("/api/pipeline/status").json()["burn"]["active"] is True
     assert client.post("/api/burn/start", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert on["started_at"] and on["progress"]["distilled"] == 0
     off = client.post("/api/burn/stop").json()
     assert off["active"] is False
-    assert 'id="burn"' in client.get("/").text
+    assert 'id="burn-go"' in client.get("/").text
+
+
+def test_index_structure(tmp_path, monkeypatch):
+    import re
+
+    html = _client(tmp_path, monkeypatch).get("/").text
+    nav = html[html.index('<nav class="tabs" id="tabs">'):html.index("</nav>")]
+    assert re.findall(r'data-tab="(\w+)"', nav) == ["feed", "sources"]
+    assert ">Лента<" in nav and ">Источники<" in nav
+    assert "Очереди" not in nav and "Расход" not in nav
+    assert 'id="more-btn"' in html and "⚙" in html  # «⚙ Подробнее» in the header
+    for part in ("Новые находки", "Лучшее из того, что есть", "Что мне интересно",
+                 "Добавить канал", "Разобрать ещё", "Потратить остаток", "Видео канала"):
+        assert part in html, part
+    assert "alert(" not in html and "confirm(" not in html  # in-page dialogs only
+
+
+# --- review fixes -------------------------------------------------------------------
+
+
+def test_more_does_not_relist_when_enough_unprocessed_or_at_ceiling(tmp_path, monkeypatch):
+    from tiktokpars.db.models import Video, WatchedChannel
+    from tiktokpars.distill import queue
+    from tiktokpars.targets import Channel
+    from tiktokpars.web.app import MAX_BACKLOG
+
+    client = _client(tmp_path, monkeypatch)
+    calls = []
+    _fake_channel(monkeypatch, 50, calls)
+    _wait(client, client.post("/api/watched", json={"channel": "@c", "backlog_n": 5}).json()["job"]["id"])
+    service.collect_channel(client.app.state.store, Channel("tiktok", "c"), limit=40)
+    calls.clear()
+    # 35 listed-but-unprocessed videos cover «ещё 30»: no listing at all.
+    more = client.post("/api/watched/1/more", json={"n": 30}).json()
+    assert more["limit"] is None
+    job = _wait(client, more["job"]["id"])
+    assert job["status"] == "done" and job["result"]["queued"] == 30 and calls == []
+    # A channel already listed to the ceiling is never relisted either.
+    with client.app.state.store.sessions() as s:
+        s.add(WatchedChannel(platform="tiktok", username="big", last_discover_at=datetime_now()))
+        for i in range(MAX_BACKLOG):
+            s.add(Video(video_id=f"big-{i}", platform="tiktok", username="big", url="https://e/x"))
+        s.commit()
+        big_id = s.query(WatchedChannel).filter_by(username="big").one().id
+    with client.app.state.store.sessions() as s:
+        ids = [v.video_id for v in s.query(Video).filter_by(username="big")]
+    for vid in ids:
+        queue.enqueue(client.app.state.store.sessions, vid, "transcribe")
+    more = client.post(f"/api/watched/{big_id}/more", json={"n": 30}).json()
+    assert more["limit"] is None
+    _wait(client, more["job"]["id"])
+    assert calls == []
+
+
+def datetime_now():
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC)
+
+
+def test_unprocessed_means_never_in_the_pipeline(tmp_path, monkeypatch):
+    from tiktokpars.db.models import PipelineItem, WatchedChannel
+
+    client = _feed_client(tmp_path, monkeypatch, n=4)  # demo: v0..v3
+    sessions = client.app.state.store.sessions
+    with sessions() as s:
+        s.add(WatchedChannel(platform="tiktok", username="demo", last_discover_at=datetime_now()))
+        s.add(PipelineItem(video_id="v0", stage="transcribe", status="error", error="x"))
+        s.add(PipelineItem(video_id="v1", stage="transcribe", status="removed"))
+        s.add(PipelineItem(video_id="v2", stage="transcribe", status="done"))
+        s.add(PipelineItem(video_id="v2", stage="distill", status="queued"))
+        s.commit()
+    ov = client.get("/api/overview").json()
+    assert ov["unprocessed"] == 1 and ov["channels"][0]["unprocessed"] == 1  # only v3
+    assert client.post("/api/watched/queue-all").json()["queued"] == 1
+    assert client.get("/api/overview").json()["unprocessed"] == 0
+
+
+def test_first_listing_marks_channel_discovered_only_after_queueing(tmp_path, monkeypatch):
+    import threading
+    from datetime import timedelta
+
+    from tiktokpars.db.models import WatchedChannel
+    from tiktokpars.distill import pipeline
+    from tiktokpars.distill import settings as cfg
+
+    client = _client(tmp_path, monkeypatch)
+    store = client.app.state.store
+    gate, inside, seen = threading.Event(), threading.Event(), {}
+
+    def slow(store_, channel, *, limit, **kwargs):
+        if channel.handle == "slow":
+            inside.set()
+            gate.wait(5)
+        return [service.CollectResult(channel, "fake", videos=0)]
+
+    monkeypatch.setattr(service, "collect_channel", slow)
+    job = client.post("/api/watched", json={"channel": "@slow", "backlog_n": 5}).json()["job"]
+    assert inside.wait(5)
+    with store.sessions() as s:
+        seen["last"] = s.query(WatchedChannel).one().last_discover_at
+    # While the web job lists, the daemon skips the channel (no parallel first listing).
+    calls = []
+    monkeypatch.setattr(service, "collect_channel",
+                        lambda st, ch, *, limit, **kw: calls.append(ch.handle) or [])
+    pipeline.discover(store)
+    assert calls == [] and seen["last"] is None
+    monkeypatch.setattr(service, "collect_channel", slow)
+    gate.set()
+    assert _wait(client, job["id"])["status"] == "done"
+    with store.sessions() as s:
+        assert s.query(WatchedChannel).one().last_discover_at is not None
+    assert cfg.get_time(store.sessions, pipeline.FIRST_LISTING_MARK.format(1)).year == 1970
+
+    # Any exception in the job: the channel stays undiscovered for the daemon.
+    def boom(store_, channel, **kwargs):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(service, "collect_channel", boom)
+    job = _wait(client, client.post("/api/watched", json={"channel": "@boom"}).json()["job"]["id"])
+    assert job["status"] == "error"
+    with store.sessions() as s:
+        assert s.query(WatchedChannel).filter_by(username="boom").one().last_discover_at is None
+    # A marker left by a killed job is ignored after FIRST_LISTING_TTL.
+    cfg.set_time(store.sessions, pipeline.FIRST_LISTING_MARK.format(2),
+                 datetime_now() - pipeline.FIRST_LISTING_TTL - timedelta(minutes=1))
+    calls.clear()
+    monkeypatch.setattr(service, "collect_channel",
+                        lambda st, ch, *, limit, **kw: calls.append(ch.handle) or [])
+    pipeline.discover(store)
+    assert calls == ["boom"]
+
+
+def test_more_is_not_swallowed_by_a_running_first_listing(tmp_path, monkeypatch):
+    import threading
+
+    client = _client(tmp_path, monkeypatch)
+    gate = threading.Event()
+
+    def slow(store_, channel, *, limit, **kwargs):
+        gate.wait(5)
+        return [service.CollectResult(channel, "fake", videos=0)]
+
+    monkeypatch.setattr(service, "collect_channel", slow)
+    first = client.post("/api/watched", json={"channel": "@c"}).json()["job"]
+    more = client.post("/api/watched/1/more", json={"n": 30}).json()["job"]
+    assert more["id"] != first["id"] and "ещё 30" in more["label"]
+    gate.set()
+    assert _wait(client, more["id"])["status"] in ("done", "error")
+    assert _wait(client, first["id"])["status"] == "done"
+
+
+def test_page_asks_before_queue_all_and_burn_progress_has_no_shrinking_total(tmp_path, monkeypatch):
+    html = _client(tmp_path, monkeypatch).get("/").text
+    handler = html[html.index('closest("#queue-all")'):html.index("function renderOnboard")]
+    assert "ask(" in handler and "/api/watched/estimate" in handler
+    assert handler.index("ask(") < handler.index("/api/watched/queue-all")
+    burn_line = html[html.index("if (b.active) {"):html.index("} else {", html.index("if (b.active) {"))]
+    assert "в очереди" in burn_line and "total" not in burn_line

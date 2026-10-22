@@ -81,6 +81,13 @@ ORDER = ("transcribe", "triage", "distill", "dig", "poc")
 MAX_WHISPER_SECONDS = 1200
 MAX_ATTEMPTS = 3
 BACKLOG_PRIORITY = -10
+WHOLE_CHANNEL = 2000  # backlog_n meaning «весь канал» (the TikTok listing's own ceiling)
+RELIST_MAX = 10  # later listings only need the newest videos, not the whole backlog again
+LISTING_SPAN = timedelta(minutes=30)  # videos seen this close to the latest listing belong to it
+# The web «+ Добавить канал» lists the channel itself; while its job runs (marker younger
+# than FIRST_LISTING_TTL) the daemon must not do a parallel first listing.
+FIRST_LISTING_MARK = "first_listing:{}"
+FIRST_LISTING_TTL = timedelta(minutes=30)
 FRESH_WINDOW = timedelta(days=2)  # posted at most this long before the channel was added
 SYSTEM_PAUSE_S = 600
 DISCOVER_RETRY = timedelta(minutes=10)
@@ -267,11 +274,19 @@ def _channel_videos(session: Session, wc: WatchedChannel) -> list[Video]:
     videos = list(session.scalars(
         select(Video).where(Video.platform == wc.platform, Video.username == wc.username)
     ))
-    # Newest first: YouTube's fast listing has no dates, its channel order is reliable.
+    # Newest first: YouTube's fast listing has no dates, its channel order is reliable --
+    # but only within one listing. Later listings take just the newest few videos, so the
+    # older ones keep indexes from a deeper, earlier listing: they go after the fresh ones.
     far = datetime.min.replace(tzinfo=UTC)
     big = 1 << 30
     if wc.platform == "youtube":
-        videos.sort(key=lambda v: (v.channel_index if v.channel_index is not None else big,
+        latest = max((as_utc(v.last_seen_at) for v in videos if v.last_seen_at), default=None)
+
+        def stale(v: Video) -> bool:
+            seen = as_utc(v.last_seen_at)
+            return bool(latest and seen and seen < latest - LISTING_SPAN)
+
+        videos.sort(key=lambda v: (stale(v), v.channel_index if v.channel_index is not None else big,
                                    -(as_utc(v.posted_at) or far).timestamp()))
     else:
         videos.sort(key=lambda v: (-(as_utc(v.posted_at) or far).timestamp() if v.posted_at
@@ -317,6 +332,29 @@ def queue_new_videos(store: service.Store, channel_id: int, *, backlog: bool) ->
     return queued
 
 
+def queue_more(store: service.Store, channel_id: int, n: int) -> int:
+    """Queue the next ``n`` listed videos of a watched channel that never entered
+    the pipeline (newest first), as backlog: «Разобрать ещё 30»."""
+    queued = 0
+    with store.sessions() as session:
+        wc = session.get(WatchedChannel, channel_id)
+        if wc is None or n <= 0:
+            return 0
+        videos = _channel_videos(session, wc)
+        ids = [v.video_id for v in videos]
+        known = set(session.scalars(
+            select(PipelineItem.video_id).where(PipelineItem.video_id.in_(ids))
+        )) if ids else set()
+        for video in videos:
+            if queued >= n:
+                break
+            if video.video_id not in known:
+                queued += queue.enqueue_in(session, video.video_id, "transcribe",
+                                           priority=BACKLOG_PRIORITY)
+        session.commit()
+    return queued
+
+
 def discover(
     store: service.Store,
     *,
@@ -342,11 +380,16 @@ def discover(
         if not due or retry_after.get(wc_id, now) > now:
             continue
         first = last is None
+        if first:
+            mark = cfg.get_time(store.sessions, FIRST_LISTING_MARK.format(wc_id))
+            if mark and mark > now - FIRST_LISTING_TTL:
+                continue  # the web job is listing it right now
         summary["channels"] += 1
         failed = False
         try:
+            relist = backlog_n if first else min(backlog_n, RELIST_MAX)
             results = service.collect_channel(
-                store, Channel(platform, username), limit=backlog_n + 3)
+                store, Channel(platform, username), limit=relist + 3)
             failed = bool(results) and all(r.error for r in results)
         except Exception as exc:  # noqa: BLE001 - one broken channel must not stop the rest
             log.error("discover %s:@%s failed: %s", platform, username, exc)
