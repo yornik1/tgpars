@@ -10,12 +10,16 @@ text swapped. FAKE_CLAUDE_MODE picks the behaviour:
   sleep          never answers (pid written to FAKE_CLAUDE_DIR/pid)
   nologin        is_error result "Not logged in · Please run /login", exit 1
   badflag        "error: unknown option '--frobnicate'" on stderr, exit 1
+  pipeline       a valid triage (haiku) or distill (sonnet) answer, steered by
+                 markers in stdin: [[useless]] -> useful=false, [[score:N]],
+                 [[headline:TEXT]]
 
 Each call dumps its argv, env and stdin to FAKE_CLAUDE_DIR/call-N.json.
 """
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -25,10 +29,11 @@ OUT = Path(os.environ["FAKE_CLAUDE_DIR"])
 MODE = os.environ.get("FAKE_CLAUDE_MODE", "good")
 
 n = len(list(OUT.glob("call-*.json"))) + 1
+STDIN = sys.stdin.read()
 (OUT / f"call-{n}.json").write_text(json.dumps({
     "argv": sys.argv,
     "env": dict(os.environ),
-    "stdin": sys.stdin.read(),
+    "stdin": STDIN,
     "cwd": os.getcwd(),
 }))
 
@@ -40,6 +45,18 @@ if MODE == "badflag":
     sys.exit(1)
 
 answer = '{"ok": true}'
+if MODE == "pipeline":
+    model = sys.argv[sys.argv.index("--model") + 1]
+    useful = "[[useless]]" not in STDIN
+    score = float(m.group(1)) if (m := re.search(r"\[\[score:([\d.]+)\]\]", STDIN)) else 8
+    headline = m.group(1) if (m := re.search(r"\[\[headline:([^\]]+)\]\]", STDIN)) else "Идея"
+    if model == "haiku":
+        card = {"useful": useful, "category": "ai_tools", "one_line": headline, "reason": "тест"}
+    else:
+        card = {"useful": useful, "category": "ai_tools", "headline": headline,
+                "theses": ["тезис 1", "тезис 2", "тезис 3"], "actions": [], "tools": [],
+                "timecodes": [], "novelty": "новое", "score": score, "why_score": "тест"}
+    answer = json.dumps(card, ensure_ascii=False)
 if MODE == "bad" or (MODE == "bad_then_good" and n == 1):
     answer = "Sure! The video is about trading, it looks useful."
 is_error = MODE == "nologin"

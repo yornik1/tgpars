@@ -16,12 +16,15 @@ Results are cached under data/tiktok/transcripts/<platform>/<video_id>.*:
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -232,6 +235,21 @@ def parse_subtitles(content: str) -> list[Cue]:
 # --- Whisper (via the local whisper.sh / whisper.cpp wrapper) ---------------
 
 
+@contextmanager
+def whisper_lock(settings: Settings) -> Iterator[None]:
+    """One speech-to-text at a time across processes (web, pipeline daemon, CLIs):
+    two whisper.cpp runs side by side are only slower."""
+    path = Path(settings.data_dir) / "whisper.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+
 def whisper_cues(settings: Settings, media_path: str, workdir: Path) -> tuple[list[Cue], str | None]:
     """Run whisper.sh on a media file; return its cleaned segments and language.
 
@@ -379,7 +397,8 @@ def get_transcript(
                     f"(limit {max_whisper_seconds // 60} min for speech recognition)"
                 )
             audio = video_path or _download_audio(settings, page_url, workdir)
-            cues, language = whisper_cues(settings, audio, workdir)
+            with whisper_lock(settings):
+                cues, language = whisper_cues(settings, audio, workdir)
             source = "whisper"
 
     txt, srt, meta = _paths(settings, platform, video_id)

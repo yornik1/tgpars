@@ -52,6 +52,7 @@ tiktokpars-download = "tiktokpars.scripts.transcript:download_main"
 tiktokpars-web = "tiktokpars.web.app:main"
 tiktokpars-search = "tiktokpars.scripts.research:search_main"
 tiktokpars-research = "tiktokpars.scripts.research:research_main"
+tiktokpars-pipeline = "tiktokpars.scripts.pipeline:main"
 
 [build-system]
 requires = ["setuptools>=68"]

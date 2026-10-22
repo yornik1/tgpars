@@ -77,48 +77,64 @@ def enqueue(
     clears the daily-limit wait and lifts the priority. Returns True when a row
     was created or changed.
     """
+    with sessions() as session:
+        changed = enqueue_in(
+            session, video_id, stage, priority=priority, bypass_limit=bypass_limit, reset=reset
+        )
+        if changed:
+            session.commit()
+        return changed
+
+
+def enqueue_in(
+    session: Session,
+    video_id: str,
+    stage: str,
+    *,
+    priority: int = 0,
+    bypass_limit: bool = False,
+    reset: bool = False,
+) -> bool:
+    """:func:`enqueue` inside the caller's transaction (no commit), so a stage can
+    finish its item and queue the next stage atomically."""
     _check_stage(stage)
     now = _utc()
     if bypass_limit:
         priority = max(priority, BYPASS_PRIORITY)
-    with sessions() as session:
-        item = session.scalar(
-            select(PipelineItem).where(
-                PipelineItem.video_id == video_id, PipelineItem.stage == stage
-            )
-        )
-        if item is None:
-            session.add(PipelineItem(
-                video_id=video_id, stage=stage, status="queued", priority=priority,
-                bypass_limit=bypass_limit, created_at=now, updated_at=now,
-            ))
-            session.commit()
-            return True
-        if item.status == "removed":
-            return False
+    item = session.scalar(
+        select(PipelineItem).where(PipelineItem.video_id == video_id, PipelineItem.stage == stage)
+    )
+    if item is None:
+        session.add(PipelineItem(
+            video_id=video_id, stage=stage, status="queued", priority=priority,
+            bypass_limit=bypass_limit, created_at=now, updated_at=now,
+        ))
+        session.flush()
+        return True
+    if item.status == "removed":
+        return False
 
-        changed = False
-        if reset and item.status in ("done", "error", "skipped"):
-            item.status = "queued"
-            item.attempts = 0
+    changed = False
+    if reset and item.status in ("done", "error", "skipped"):
+        item.status = "queued"
+        item.attempts = 0
+        item.next_attempt_at = None
+        item.error = None
+        changed = True
+    if item.status in ("queued", "running"):
+        if bypass_limit and not item.bypass_limit:
+            item.bypass_limit = True
+            changed = True
+        if bypass_limit and item.next_attempt_at is not None and item.status == "queued":
             item.next_attempt_at = None
             item.error = None
             changed = True
-        if item.status in ("queued", "running"):
-            if bypass_limit and not item.bypass_limit:
-                item.bypass_limit = True
-                changed = True
-            if bypass_limit and item.next_attempt_at is not None and item.status == "queued":
-                item.next_attempt_at = None
-                item.error = None
-                changed = True
-            if priority > item.priority:
-                item.priority = priority
-                changed = True
-        if changed:
-            item.updated_at = now
-            session.commit()
-        return changed
+        if priority > item.priority:
+            item.priority = priority
+            changed = True
+    if changed:
+        item.updated_at = now
+    return changed
 
 
 def claim(

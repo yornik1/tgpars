@@ -1,0 +1,694 @@
+"""The pipeline: discover -> transcribe -> (triage) -> distill [-> dig -> poc, later steps].
+
+* **discover** lists every channel in ``watched_channels`` (and ONLY those) and
+  queues its new videos for transcribe.
+* **transcribe** gets the text (subtitles or whisper, ≤20 min of speech); a long
+  text goes to triage, a short one straight to distill (triage = ``skipped``).
+* **triage** (Haiku) drops what is clearly not worth a card.
+* **distill** (Sonnet) writes the card, glues it to similar cards, and queues a
+  dig when the card scores at/above ``dig_threshold``.
+
+The daemon runs three lanes, one thread each, so a long Opus dig never holds up
+the cards: ``whisper`` (transcribe), ``fast`` (triage, distill), ``opus`` (dig,
+poc -- registered by later steps; with no handler the lane idles). The main
+thread runs discover, a fourth thread writes the heartbeat.
+
+The daemon holds ``data/tiktok/pipeline.lock`` for its whole life; ``run_once``
+does not run while it is held. Every Claude call happens outside a DB
+transaction; a stage stores its result and queues the next stage in the SAME
+transaction that closes its item, and only if the item is still ``running``
+(the person may have removed it meanwhile).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import logging
+import os
+import signal
+import threading
+import time as _time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from .. import service
+from ..db.models import Analysis, Feedback, LLMCall, PipelineItem, Video, WatchedChannel
+from ..media import TooLongForWhisper
+from ..targets import Channel
+from . import dedup, queue
+from . import settings as cfg
+from .llm import run_claude
+from .profile import compact_profile
+from .prompts import CATEGORIES, DISTILL_SYSTEM, TRIAGE_SYSTEM, distill_message, triage_message
+
+log = logging.getLogger("tiktokpars.distill.pipeline")
+
+LANES: dict[str, tuple[str, ...]] = {
+    "whisper": ("transcribe",),
+    "fast": ("triage", "distill"),
+    "opus": ("dig", "poc"),
+}
+STAGE_LANE = {stage: lane for lane, stages in LANES.items() for stage in stages}
+ORDER = ("transcribe", "triage", "distill", "dig", "poc")
+
+MAX_WHISPER_SECONDS = 1200
+MAX_ATTEMPTS = 3
+BACKLOG_PRIORITY = -10
+FRESH_WINDOW = timedelta(days=2)  # posted at most this long before the channel was added
+SYSTEM_PAUSE_S = 600
+DISCOVER_RETRY = timedelta(minutes=10)
+DAILY_LIMIT_REASON = "дневной лимит"
+
+EventFn = Callable[..., None]
+Handler = Callable[["Pipeline", PipelineItem], None]
+
+# stage -> handler. Later steps add "dig" / "poc" with :func:`register`.
+HANDLERS: dict[str, Handler] = {}
+
+
+def register(stage: str) -> Callable[[Handler], Handler]:
+    def deco(fn: Handler) -> Handler:
+        HANDLERS[stage] = fn
+        return fn
+    return deco
+
+
+class SystemFailure(RuntimeError):
+    """Claude CLI / account / network is broken: not this item's fault."""
+
+
+def log_event(kind: str, **data: Any) -> None:
+    log.warning("event %s %s", kind, json.dumps(data, ensure_ascii=False, default=str))
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def local_midnight(day: date) -> datetime:
+    """Start of a local calendar day, in UTC."""
+    return datetime.combine(day, time()).astimezone().astimezone(UTC)
+
+
+def next_local_midnight(now: datetime | None = None) -> datetime:
+    local = (now or datetime.now(UTC)).astimezone()
+    return local_midnight(local.date() + timedelta(days=1))
+
+
+def calls_today(sessions: queue.Sessions, stage: str, now: datetime | None = None) -> int:
+    """``claude`` calls of a stage since local midnight (the daily limit counts calls)."""
+    local = (now or datetime.now(UTC)).astimezone()
+    since = local_midnight(local.date())
+    with sessions() as session:
+        return session.scalar(
+            select(func.count()).select_from(LLMCall)
+            .where(LLMCall.stage == stage, LLMCall.ts >= since)
+        ) or 0
+
+
+# --- locks ----------------------------------------------------------------------
+
+
+def lock_path(store: service.Store) -> Path:
+    return Path(store.settings.data_dir) / "pipeline.lock"
+
+
+def try_lock(path: Path):
+    """Take the daemon lock without waiting; an open file (keep it!) or None if held."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(path, "a+")  # noqa: SIM115 - held for the caller's whole life
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(str(os.getpid()))
+    fh.flush()
+    return fh
+
+
+# --- helpers ----------------------------------------------------------------------
+
+
+@dataclass
+class VideoContext:
+    video: dict[str, Any]
+    transcript: str
+    profile: str
+
+
+def _video_dict(video: Video) -> dict[str, Any]:
+    return {
+        "platform": video.platform, "username": video.username, "title": video.title,
+        "description": video.description, "duration": video.duration, "url": video.url,
+    }
+
+
+def _context(store: service.Store, video_id: str) -> VideoContext:
+    with store.sessions() as session:
+        video = session.get(Video, video_id)
+        if video is None:
+            raise LookupError(f"video {video_id} is not in the database")
+        if not video.transcript_path or not Path(video.transcript_path).exists():
+            raise LookupError(f"video {video_id} has no transcript file")
+        profile = compact_profile(store.settings.data_dir, session)
+        info = _video_dict(video)
+        path = video.transcript_path
+    return VideoContext(info, Path(path).read_text(encoding="utf-8"), profile)
+
+
+def _complete(
+    sessions: queue.Sessions,
+    item: PipelineItem,
+    write: Callable[[Session], None] | None = None,
+    status: str = "done",
+    error: str | None = None,
+) -> bool:
+    """Close a running item and store its result atomically. False (nothing
+    written) when the item stopped being ``running`` meanwhile (🗑 / reset)."""
+    with sessions() as session:
+        closed = session.execute(
+            update(PipelineItem)
+            .where(PipelineItem.id == item.id, PipelineItem.status == "running")
+            .values(status=status, error=error, updated_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        if not closed:
+            session.rollback()
+            log.info("%s %s was removed while running; result dropped", item.stage, item.video_id)
+            return False
+        if write is not None:
+            write(session)
+        session.commit()
+        return True
+
+
+def _has_feedback(session: Session, video_id: str, *kinds: str) -> bool:
+    return session.scalar(
+        select(Feedback.id).where(Feedback.video_id == video_id, Feedback.kind.in_(kinds)).limit(1)
+    ) is not None
+
+
+def _mark_skipped(session: Session, video_id: str, stage: str, reason: str) -> None:
+    """A stage that is deliberately not run (visible in «Очереди» with a reason)."""
+    row = session.scalar(
+        select(PipelineItem).where(PipelineItem.video_id == video_id, PipelineItem.stage == stage)
+    )
+    now = datetime.now(UTC)
+    if row is None:
+        session.add(PipelineItem(video_id=video_id, stage=stage, status="skipped", error=reason,
+                                 created_at=now, updated_at=now))
+    elif row.status in ("queued", "error"):
+        row.status, row.error, row.updated_at = "skipped", reason, now
+
+
+def _upsert_analysis(session: Session, video_id: str, kind: str, **values: Any) -> Analysis:
+    row = session.scalar(
+        select(Analysis).where(Analysis.video_id == video_id, Analysis.kind == kind)
+    )
+    if row is None:
+        row = Analysis(video_id=video_id, kind=kind)
+        session.add(row)
+    for name, value in values.items():
+        setattr(row, name, value)
+    row.created_at = datetime.now(UTC)
+    session.flush()
+    return row
+
+
+def _llm_failed(res) -> Exception:
+    return SystemFailure(res.error or "system error") if res.system_error else RuntimeError(
+        res.error or "claude call failed")
+
+
+def _score(value: Any) -> float | None:
+    try:
+        return max(0.0, min(10.0, float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _category(value: Any) -> str:
+    return value if value in CATEGORIES else "other"
+
+
+# --- discover -----------------------------------------------------------------------
+
+
+def _channel_videos(session: Session, wc: WatchedChannel) -> list[Video]:
+    videos = list(session.scalars(
+        select(Video).where(Video.platform == wc.platform, Video.username == wc.username)
+    ))
+    # Newest first: YouTube's fast listing has no dates, its channel order is reliable.
+    far = datetime.min.replace(tzinfo=UTC)
+    big = 1 << 30
+    if wc.platform == "youtube":
+        videos.sort(key=lambda v: (v.channel_index if v.channel_index is not None else big,
+                                   -(_utc(v.posted_at) or far).timestamp()))
+    else:
+        videos.sort(key=lambda v: (-(_utc(v.posted_at) or far).timestamp() if v.posted_at
+                                   else float("inf"),
+                                   v.channel_index if v.channel_index is not None else big))
+    return videos
+
+
+def _is_new(video: Video, wc: WatchedChannel) -> bool:
+    """The «new video» rule (not ``is_new``: a video collected by the web button
+    before the daemon saw it still counts)."""
+    added = _utc(wc.added_at)
+    if _utc(video.first_seen_at) < added:
+        return False
+    if video.posted_at is not None:
+        return _utc(video.posted_at) >= added - FRESH_WINDOW
+    return video.channel_index is not None and video.channel_index < wc.backlog_n
+
+
+def queue_new_videos(store: service.Store, channel_id: int, *, backlog: bool) -> int:
+    """Queue a watched channel's new videos for transcribe (plus, once, its backlog)."""
+    queued = 0
+    with store.sessions() as session:
+        wc = session.get(WatchedChannel, channel_id)
+        if wc is None:
+            return 0
+        videos = _channel_videos(session, wc)
+        ids = [v.video_id for v in videos]
+        known = set(session.scalars(
+            select(PipelineItem.video_id).where(PipelineItem.video_id.in_(ids))
+        )) if ids else set()
+        if backlog:
+            for video in videos[: wc.backlog_n]:
+                if video.video_id not in known:
+                    queued += queue.enqueue_in(session, video.video_id, "transcribe",
+                                               priority=BACKLOG_PRIORITY)
+                    known.add(video.video_id)
+        for video in videos:
+            if video.video_id not in known and _is_new(video, wc):
+                queued += queue.enqueue_in(session, video.video_id, "transcribe")
+                known.add(video.video_id)
+        session.commit()
+    return queued
+
+
+def discover(
+    store: service.Store,
+    *,
+    now: datetime | None = None,
+    force: bool = False,
+    retry_after: dict[int, datetime] | None = None,
+) -> dict[str, int]:
+    """List the due watched channels and queue their new videos.
+
+    Only ``watched_channels`` is read: channels that appeared through research
+    or «Текст по ссылке» are never listed. ``retry_after`` (kept by the daemon)
+    stops a failing first listing from being retried every minute.
+    """
+    now = _utc(now) or datetime.now(UTC)
+    every = timedelta(minutes=cfg.get(store.sessions, "discover_every_min"))
+    retry_after = {} if retry_after is None else retry_after
+    with store.sessions() as session:
+        channels = [(wc.id, wc.platform, wc.username, wc.backlog_n, _utc(wc.last_discover_at))
+                    for wc in session.scalars(select(WatchedChannel).order_by(WatchedChannel.id))]
+    summary = {"channels": 0, "queued": 0, "failed": 0}
+    for wc_id, platform, username, backlog_n, last in channels:
+        due = force or last is None or last + every <= now
+        if not due or retry_after.get(wc_id, now) > now:
+            continue
+        first = last is None
+        summary["channels"] += 1
+        failed = False
+        try:
+            results = service.collect_channel(
+                store, Channel(platform, username), limit=backlog_n + 3)
+            failed = bool(results) and all(r.error for r in results)
+        except Exception as exc:  # noqa: BLE001 - one broken channel must not stop the rest
+            log.error("discover %s:@%s failed: %s", platform, username, exc)
+            failed = True
+        if failed:
+            summary["failed"] += 1
+            retry_after[wc_id] = now + DISCOVER_RETRY
+            if first:  # keep the one-time backlog for a listing that works
+                continue
+        retry_after.pop(wc_id, None)
+        summary["queued"] += queue_new_videos(store, wc_id, backlog=first)
+        with store.sessions() as session:
+            wc = session.get(WatchedChannel, wc_id)
+            if wc is not None:
+                wc.last_discover_at = now
+                session.commit()
+    if summary["channels"]:
+        cfg.set_time(store.sessions, cfg.LAST_DISCOVER_AT, now)
+        log.info("discover: %s", summary)
+    return summary
+
+
+# --- stages -------------------------------------------------------------------------
+
+
+@register("transcribe")
+def handle_transcribe(pipe: Pipeline, item: PipelineItem) -> None:
+    sessions = pipe.store.sessions
+    try:
+        transcript = service.transcribe(
+            pipe.store, item.video_id, max_whisper_seconds=MAX_WHISPER_SECONDS)
+    except TooLongForWhisper:
+        _complete(sessions, item, status="skipped", error="длинное видео без субтитров")
+        return
+    text = (transcript.text or "").strip()
+    if not text or transcript.source.endswith("(no speech)"):
+        _complete(sessions, item, status="skipped", error="нет речи")
+        return
+    min_chars = cfg.get(sessions, "triage_min_chars")
+
+    def write(session: Session) -> None:
+        if len(text) > min_chars:
+            queue.enqueue_in(session, item.video_id, "triage", priority=item.priority)
+        else:
+            _mark_skipped(session, item.video_id, "triage", "короткий текст")
+            queue.enqueue_in(session, item.video_id, "distill", priority=item.priority)
+
+    _complete(sessions, item, write)
+
+
+@register("triage")
+def handle_triage(pipe: Pipeline, item: PipelineItem) -> None:
+    ctx = _context(pipe.store, item.video_id)
+    res = run_claude(
+        pipe.store, "triage", triage_message(ctx.video, ctx.transcript, ctx.profile),
+        system=TRIAGE_SYSTEM, video_id=item.video_id,
+    )
+    if not res.ok:
+        raise _llm_failed(res)
+    data = res.data or {}
+    useful = bool(data.get("useful"))
+
+    def write(session: Session) -> None:
+        _upsert_analysis(
+            session, item.video_id, "triage", model="haiku",
+            json=json.dumps(data, ensure_ascii=False), useful=useful,
+            category=_category(data.get("category")), headline=data.get("one_line"),
+        )
+        if useful:
+            queue.enqueue_in(session, item.video_id, "distill", priority=item.priority)
+
+    _complete(pipe.store.sessions, item, write)
+
+
+@register("distill")
+def handle_distill(pipe: Pipeline, item: PipelineItem) -> None:
+    sessions = pipe.store.sessions
+    if pipe.over_daily_limit(item, "distill"):
+        return
+    ctx = _context(pipe.store, item.video_id)
+    res = run_claude(
+        pipe.store, "distill", distill_message(ctx.video, ctx.transcript, ctx.profile),
+        system=DISTILL_SYSTEM, video_id=item.video_id,
+    )
+    if not res.ok:
+        raise _llm_failed(res)
+    data = res.data or {}
+    useful = bool(data.get("useful"))
+    score = _score(data.get("score"))
+    headline = data.get("headline")
+    threshold = cfg.get(sessions, "dig_threshold")
+    card: dict[str, int] = {}
+
+    def write(session: Session) -> None:
+        row = _upsert_analysis(
+            session, item.video_id, "distill", model="sonnet",
+            json=json.dumps(data, ensure_ascii=False), useful=useful,
+            category=_category(data.get("category")), score=score, headline=headline,
+            cluster_id=None, embedding=None,
+        )
+        card["id"] = row.id
+        if _has_feedback(session, item.video_id, "star", "poc"):
+            # ⭐/🧪 pressed before the card existed: dig regardless of the score.
+            queue.enqueue_in(session, item.video_id, "dig", bypass_limit=True)
+        elif useful and score is not None and score >= threshold:
+            queue.enqueue_in(session, item.video_id, "dig", priority=item.priority)
+
+    if not _complete(sessions, item, write):
+        return
+    cluster_id = None
+    try:
+        cluster_id = dedup.assign_cluster(
+            sessions, card["id"], pipe.embedder, cfg.get(sessions, "dedup_threshold"))
+    except Exception as exc:  # noqa: BLE001 - the card is stored; clustering can wait
+        log.warning("clustering %s failed: %s", item.video_id, exc)
+    pipe.emit("card_ready", video_id=item.video_id, headline=headline, score=score,
+              useful=useful, cluster_id=cluster_id)
+
+
+# --- the runner ---------------------------------------------------------------------
+
+
+class Pipeline:
+    """Runs stage handlers over the queue: as daemon lanes or one synchronous pass."""
+
+    def __init__(
+        self,
+        store: service.Store,
+        *,
+        on_event: EventFn | None = None,
+        embedder: dedup.Embedder | None = None,
+        idle_sleep: float = 30.0,
+        heartbeat_every: float = 30.0,
+        discover_every: float = 60.0,
+        system_pause: float = SYSTEM_PAUSE_S,
+    ) -> None:
+        self.store = store
+        self.on_event = on_event or log_event
+        self._embedder = embedder
+        self.idle_sleep = idle_sleep
+        self.heartbeat_every = heartbeat_every
+        self.discover_every = discover_every
+        self.system_pause = system_pause
+        self.handlers: dict[str, Handler] = dict(HANDLERS)
+        self.stop = threading.Event()
+        self.paused_until: dict[str, float] = {}
+        self._limit_noticed: set[tuple[str, date]] = set()
+        self._discover_retry: dict[int, datetime] = {}
+        self._lock = threading.Lock()
+
+    @property
+    def embedder(self) -> dedup.Embedder:
+        if self._embedder is None:
+            self._embedder = dedup.default_embedder()
+        return self._embedder
+
+    def emit(self, kind: str, **data: Any) -> None:
+        try:
+            self.on_event(kind, **data)
+        except Exception as exc:  # noqa: BLE001 - a broken notifier must not stop the pipeline
+            log.warning("on_event(%s) failed: %s", kind, exc)
+
+    # -- limits / pauses
+
+    def over_daily_limit(self, item: PipelineItem, stage: str) -> bool:
+        """Defer the item to the next local midnight when the stage's daily
+        ceiling is reached (⭐/🧪 items bypass it). True when deferred."""
+        limit = cfg.get(self.store.sessions, f"limit_{stage}")
+        if item.bypass_limit or not limit:
+            return False
+        if calls_today(self.store.sessions, stage) < limit:
+            return False
+        until = next_local_midnight()
+        queue.defer(self.store.sessions, item.id, until, DAILY_LIMIT_REASON)
+        key = (stage, datetime.now().astimezone().date())
+        with self._lock:
+            first = key not in self._limit_noticed
+            self._limit_noticed.add(key)
+        if first:
+            self.emit("daily_limit", stage=stage, limit=limit, until=until)
+        return True
+
+    def lane_paused(self, lane: str) -> float:
+        """Seconds left of a lane's pause after a system error (0 = running)."""
+        return max(0.0, self.paused_until.get(lane, 0.0) - _time.monotonic())
+
+    # -- one item
+
+    def process(self, item: PipelineItem) -> None:
+        sessions = self.store.sessions
+        handler = self.handlers.get(item.stage)
+        if item.attempts > MAX_ATTEMPTS:
+            # recover_running keeps attempts: this video killed the worker repeatedly.
+            reason = "воркер падал на этом видео"
+            queue.finish(sessions, item.id, "error", reason)
+            self.emit("item_error", stage=item.stage, video_id=item.video_id, error=reason)
+            return
+        if handler is None:
+            queue.finish(sessions, item.id, "error", f"нет обработчика этапа {item.stage}")
+            return
+        try:
+            handler(self, item)
+        except SystemFailure as exc:
+            lane = STAGE_LANE.get(item.stage, item.stage)
+            queue.fail(sessions, item.id, str(exc), system=True)
+            self.paused_until[lane] = _time.monotonic() + self.system_pause
+            log.error("system error in %s (lane %s paused %ds): %s",
+                      item.stage, lane, self.system_pause, exc)
+            self.emit("system_error", stage=item.stage, lane=lane, video_id=item.video_id,
+                      error=str(exc))
+        except Exception as exc:  # noqa: BLE001 - an item's failure must not kill the lane
+            error = f"{type(exc).__name__}: {exc}"
+            log.warning("%s %s failed: %s", item.stage, item.video_id, error)
+            queue.fail(sessions, item.id, error, max_attempts=MAX_ATTEMPTS)
+            with sessions() as session:
+                status = session.scalar(
+                    select(PipelineItem.status).where(PipelineItem.id == item.id))
+            if status == "error":
+                self.emit("item_error", stage=item.stage, video_id=item.video_id, error=error)
+
+    def claim_next(self, stages: tuple[str, ...], start: int = 0) -> tuple[PipelineItem, int] | None:
+        """Fair order: begin at ``start`` and rotate, so no stage of a lane starves."""
+        for k in range(len(stages)):
+            idx = (start + k) % len(stages)
+            item = queue.claim(self.store.sessions, stages[idx])
+            if item is not None:
+                return item, idx
+        return None
+
+    # -- daemon threads
+
+    def lane_loop(self, lane: str) -> None:
+        nxt = 0
+        while not self.stop.is_set():
+            pause = self.lane_paused(lane)
+            if pause:
+                self.stop.wait(min(pause, self.idle_sleep))
+                continue
+            stages = tuple(s for s in LANES[lane] if s in self.handlers)
+            try:
+                got = self.claim_next(stages, nxt) if stages else None
+            except Exception as exc:  # noqa: BLE001 - e.g. a locked DB: try again later
+                log.error("lane %s: claim failed: %s", lane, exc)
+                got = None
+            if got is None:
+                self.stop.wait(self.idle_sleep)
+                continue
+            item, idx = got
+            nxt = idx + 1
+            self.process(item)
+
+    def heartbeat_loop(self) -> None:
+        while not self.stop.is_set():
+            try:
+                cfg.set_time(self.store.sessions, cfg.HEARTBEAT)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("heartbeat failed: %s", exc)
+            self.stop.wait(self.heartbeat_every)
+
+    def start_threads(self) -> list[threading.Thread]:
+        threads = [threading.Thread(target=self.heartbeat_loop, name="heartbeat", daemon=True)]
+        threads += [threading.Thread(target=self.lane_loop, args=(lane,), name=f"lane-{lane}",
+                                     daemon=True) for lane in LANES]
+        for t in threads:
+            t.start()
+        return threads
+
+    def discover_loop(self) -> None:
+        while not self.stop.is_set():
+            try:
+                discover(self.store, retry_after=self._discover_retry)
+            except Exception as exc:  # noqa: BLE001 - keep the daemon alive
+                log.error("discover failed: %s", exc)
+            self.stop.wait(self.discover_every)
+
+    # -- one synchronous pass
+
+    def run_pass(
+        self, max_per_stage: int | None = None, stages: tuple[str, ...] | None = None
+    ) -> dict[str, int]:
+        done: dict[str, int] = {}
+        for stage in ORDER:
+            if (stages and stage not in stages) or stage not in self.handlers:
+                continue
+            lane = STAGE_LANE[stage]
+            n = 0
+            while max_per_stage is None or n < max_per_stage:
+                if self.lane_paused(lane):
+                    break
+                item = queue.claim(self.store.sessions, stage)
+                if item is None:
+                    break
+                self.process(item)
+                n += 1
+            done[stage] = n
+        return done
+
+
+@contextlib.contextmanager
+def daemon_lock(store: service.Store) -> Iterator[bool]:
+    """Hold the pipeline lock for the block; yields False when someone else holds it."""
+    fh = try_lock(lock_path(store))
+    try:
+        yield fh is not None
+    finally:
+        if fh is not None:
+            fh.close()
+
+
+def run_once(
+    store: service.Store,
+    max_per_stage: int | None = None,
+    stages: tuple[str, ...] | list[str] | None = None,
+    *,
+    discover_first: bool | None = None,
+    on_event: EventFn | None = None,
+    embedder: dedup.Embedder | None = None,
+) -> dict[str, int] | None:
+    """Process what is queued, synchronously, then return (None = the daemon runs).
+
+    Without ``stages`` it first runs discover for the channels that are due.
+    """
+    stages = tuple(stages) if stages else None
+    with daemon_lock(store) as locked:
+        if not locked:
+            print("демон работает")
+            return None
+        queue.recover_running(store.sessions)
+        if discover_first if discover_first is not None else stages is None:
+            discover(store)
+        pipe = Pipeline(store, on_event=on_event, embedder=embedder)
+        return pipe.run_pass(max_per_stage, stages)
+
+
+def run_daemon(
+    store: service.Store, *, on_event: EventFn | None = None, pipe: Pipeline | None = None
+) -> int:
+    """Run until SIGTERM/SIGINT. Exit code 1 when another daemon holds the lock."""
+    with daemon_lock(store) as locked:
+        if not locked:
+            log.error("another pipeline daemon holds %s", lock_path(store))
+            return 1
+        recovered = queue.recover_running(store.sessions)
+        if recovered:
+            log.info("recovered %d items left running by a killed run", recovered)
+        pipe = pipe or Pipeline(store, on_event=on_event)
+
+        def _stop(signum, _frame) -> None:
+            log.info("signal %s: stopping", signum)
+            pipe.stop.set()
+
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, _stop)
+            signal.signal(signal.SIGINT, _stop)
+        threads = pipe.start_threads()
+        log.info("pipeline daemon started (pid lock %s)", lock_path(store))
+        pipe.discover_loop()
+        for t in threads:
+            t.join(timeout=5)
+        log.info("pipeline daemon stopped")
+        return 0

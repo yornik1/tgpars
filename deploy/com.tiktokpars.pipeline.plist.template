@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Rendered by `tiktokpars-pipeline install-agent` into ~/Library/LaunchAgents/.
+     A LaunchAgent (not a daemon): the Claude subscription login lives in the
+     user's Keychain. The dollar placeholders are filled with absolute paths. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.tiktokpars.pipeline</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>${program}</string>
+        <string>daemon</string>
+    </array>
+
+    <!-- .env, data/ and the venv resolve relative to the repo. -->
+    <key>WorkingDirectory</key>
+    <string>${repo}</string>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+
+    <!-- Background would throttle CPU (whisper, embeddings); Adaptive does not. -->
+    <key>ProcessType</key>
+    <string>Adaptive</string>
+
+    <!-- launchd's PATH lacks /opt/homebrew/bin (claude, ffmpeg, whisper-cli). -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>${path}</string>
+        <key>TT_CLAUDE_BIN</key>
+        <string>${claude_bin}</string>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>${log}</string>
+    <key>StandardErrorPath</key>
+    <string>${log}</string>
+</dict>
+</plist>

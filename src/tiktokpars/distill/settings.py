@@ -1,0 +1,103 @@
+"""Pipeline settings and runtime marks, stored in ``pipeline_settings`` (key -> text).
+
+Both the web UI and the daemon read them on every use, so a change made in the
+UI takes effect at the daemon's next step without a restart. A missing key
+means its default; a value is parsed with the type of its default.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db.models import PipelineSetting
+
+Sessions = Callable[[], Session]
+
+DEFAULTS: dict[str, Any] = {
+    "dig_threshold": 7.0,  # distill score at/above which a card is dug (Opus)
+    "today_limit": 10,  # cards in «Сегодня»
+    "triage_min_chars": 3000,  # longer texts get a Haiku triage first (0 = every text)
+    "limit_dig": 10,  # daily ceilings on calls (0 = no limit)
+    "limit_poc": 3,
+    "limit_distill": 150,
+    "discover_every_min": 120,  # how often each watched channel is re-listed
+    "dedup_threshold": 0.85,  # cosine at/above which two cards are «the same»
+}
+# Runtime marks (ISO UTC timestamps), written by the daemon.
+HEARTBEAT = "heartbeat"
+LAST_DISCOVER_AT = "last_discover_at"
+
+
+def _convert(key: str, raw: Any) -> Any:
+    """Value of the default's type; ValueError when it does not parse."""
+    default = DEFAULTS[key]
+    if isinstance(default, int):
+        number = float(raw)
+        if number != int(number):
+            raise ValueError(f"{key} must be a whole number, not {raw!r}")
+        return int(number)
+    return type(default)(raw)
+
+
+def _parse(key: str, raw: str) -> Any:
+    try:
+        return _convert(key, raw)
+    except (TypeError, ValueError):
+        return DEFAULTS[key]
+
+
+def get(sessions: Sessions, key: str) -> Any:
+    if key not in DEFAULTS:
+        raise KeyError(f"unknown setting {key!r}; expected one of {sorted(DEFAULTS)}")
+    with sessions() as session:
+        row = session.get(PipelineSetting, key)
+    return DEFAULTS[key] if row is None else _parse(key, row.value)
+
+
+def get_all(sessions: Sessions) -> dict[str, Any]:
+    with sessions() as session:
+        stored = {row.key: row.value for row in session.scalars(select(PipelineSetting))}
+    return {key: _parse(key, stored[key]) if key in stored else default
+            for key, default in DEFAULTS.items()}
+
+
+def _put(sessions: Sessions, key: str, value: str) -> None:
+    with sessions() as session:
+        row = session.get(PipelineSetting, key)
+        if row is None:
+            session.add(PipelineSetting(key=key, value=value))
+        else:
+            row.value = value
+        session.commit()
+
+
+def set_value(sessions: Sessions, key: str, value: Any) -> Any:
+    """Store a setting (validated against its default's type); returns the parsed value."""
+    if key not in DEFAULTS:
+        raise KeyError(f"unknown setting {key!r}; expected one of {sorted(DEFAULTS)}")
+    parsed = _convert(key, value)
+    if parsed < 0:
+        raise ValueError(f"{key} must not be negative")
+    _put(sessions, key, str(parsed))
+    return parsed
+
+
+def get_time(sessions: Sessions, key: str) -> datetime | None:
+    with sessions() as session:
+        row = session.get(PipelineSetting, key)
+    if row is None:
+        return None
+    try:
+        value = datetime.fromisoformat(row.value)
+    except ValueError:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def set_time(sessions: Sessions, key: str, value: datetime | None = None) -> None:
+    _put(sessions, key, (value or datetime.now(UTC)).astimezone(UTC).isoformat())
