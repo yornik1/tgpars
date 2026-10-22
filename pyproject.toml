@@ -18,6 +18,18 @@ dependencies = [
 analysis = [
     "ccxt>=4.3",
 ]
+# TikTok / YouTube collector + web UI (src/tiktokpars). After install run once:
+#   python -m playwright install chromium
+# Speech-to-text uses the existing ~/me/job/prepare/bin/whisper.sh (whisper.cpp),
+# so no Python Whisper package is installed here.
+tiktok = [
+    "yt-dlp[default,curl-cffi]>=2026.8",
+    "TikTokApi>=7.3",
+    "playwright>=1.45",
+    "httpx>=0.27",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+]
 dev = [
     "ruff>=0.5",
     "pytest>=8.0",
@@ -32,6 +44,14 @@ tgpars-score = "tgpars.analysis.metrics:main"
 tgpars-verify-batch = "tgpars.analysis.verify_batch:main"
 tgpars-verify-bots = "tgpars.analysis.verify_bots:main"
 tgpars-explain = "tgpars.analysis.explain:main"
+tiktokpars-collect = "tiktokpars.scripts.collect:main"
+tiktokpars-compare = "tiktokpars.scripts.compare:main"
+tiktokpars-export = "tiktokpars.scripts.export:main"
+tiktokpars-transcript = "tiktokpars.scripts.transcript:main"
+tiktokpars-download = "tiktokpars.scripts.transcript:download_main"
+tiktokpars-web = "tiktokpars.web.app:main"
+tiktokpars-search = "tiktokpars.scripts.research:search_main"
+tiktokpars-research = "tiktokpars.scripts.research:research_main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -39,6 +59,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+tiktokpars = ["web/*.html"]
 
 [tool.ruff]
 line-length = 100

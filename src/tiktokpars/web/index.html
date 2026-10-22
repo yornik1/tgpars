@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Видео-парсер</title>
+<style>
+:root {
+  --bg: #f6f6f4; --panel: #ffffff; --line: #e4e3df; --text: #1d1d1b; --muted: #6f6e69;
+  --accent: #2f5bea; --accent-ink: #fff; --tt: #111; --yt: #d93025; --ok: #1f8a4c; --err: #c4361b;
+  --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 14px rgba(0,0,0,.05);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413; --panel: #1d1d1b; --line: #2e2d2a; --text: #ecebe6; --muted: #9a9890;
+    --accent: #6b8cff; --accent-ink: #0d0d0c; --tt: #ecebe6; --yt: #ff5a4e; --ok: #4cc27f; --err: #ff7a5c;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--accent); text-decoration: none; }
+
+header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line);
+  display: flex; gap: 12px; align-items: center; padding: 10px 16px; flex-wrap: wrap; }
+header h1 { font-size: 16px; margin: 0 8px 0 0; white-space: nowrap; }
+.form { display: flex; gap: 8px; flex: 1; min-width: 280px; flex-wrap: wrap; }
+.form input[type=text] { flex: 1; min-width: 200px; }
+input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.btn { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 7px 12px;
+  cursor: pointer; white-space: nowrap; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn:disabled { opacity: .55; cursor: progress; }
+.btn.small { padding: 4px 9px; font-size: 13px; }
+
+.layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 57px); }
+aside { border-right: 1px solid var(--line); padding: 14px 12px; background: var(--panel); }
+aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 4px 6px 8px; }
+.ch { display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 8px; cursor: pointer; }
+.ch:hover { background: var(--bg); }
+.ch.active { background: var(--bg); outline: 1px solid var(--line); }
+.ch .av { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 600;
+  color: #fff; flex: none; }
+.av.tiktok { background: #111; } .av.youtube { background: #d93025; }
+.ch .meta { min-width: 0; }
+.ch .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch .sub { color: var(--muted); font-size: 12px; }
+.quick { margin-top: 18px; padding: 10px 6px; border-top: 1px solid var(--line); }
+.quick input { width: 100%; margin: 6px 0; }
+.hint { color: var(--muted); font-size: 12px; }
+
+main { padding: 16px; min-width: 0; }
+.bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.bar .title { font-size: 18px; font-weight: 650; margin-right: auto; }
+.bar .title small { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 8px; }
+.empty { color: var(--muted); padding: 60px 20px; text-align: center; }
+
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.grid.youtube { grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+  box-shadow: var(--shadow); display: flex; flex-direction: column; }
+.thumb { position: relative; background: #000; aspect-ratio: 9/16; cursor: pointer; }
+.grid.youtube .thumb { aspect-ratio: 16/9; }
+/* absolute: the image must not stretch the box past its aspect ratio */
+.thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb .dur { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.75); color: #fff;
+  font-size: 12px; padding: 1px 6px; border-radius: 4px; }
+.thumb .badges { position: absolute; left: 6px; top: 6px; display: flex; gap: 4px; }
+.badge { background: rgba(0,0,0,.72); color: #fff; font-size: 11px; padding: 1px 6px; border-radius: 4px; }
+.body { padding: 10px 11px 11px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.cap { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; min-height: 3.9em; }
+.grid.youtube .cap { -webkit-line-clamp: 2; min-height: 2.9em; font-weight: 600; }
+.stats { display: flex; gap: 4px 9px; color: var(--muted); font-size: 12.5px; flex-wrap: wrap; }
+.date { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 8px; }
+.actions { display: flex; gap: 6px; margin-top: auto; padding-top: 4px; flex-wrap: wrap; }
+.pick { position: absolute; right: 6px; top: 6px; width: 26px; height: 26px; border-radius: 6px;
+  background: rgba(0,0,0,.55); border: 1.5px solid rgba(255,255,255,.85); display: grid; place-items: center;
+  color: #fff; font-size: 15px; cursor: pointer; }
+.card.selected { outline: 3px solid var(--accent); outline-offset: -1px; }
+.card.selected .pick { background: var(--accent); border-color: var(--accent); }
+.btn.danger { color: var(--err); }
+.btn.danger.armed { background: var(--err); border-color: var(--err); color: #fff; }
+.selbar { display: flex; gap: 8px; align-items: center; }
+[hidden] { display: none !important; }  /* display:flex rules must not unhide */
+
+dialog { border: 1px solid var(--line); border-radius: 14px; padding: 0; width: min(900px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px); background: var(--panel); color: var(--text); }
+dialog::backdrop { background: rgba(0,0,0,.45); }
+.dlg-head { display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.dlg-head .t { font-weight: 650; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-body { display: grid; grid-template-columns: auto 1fr; gap: 16px; padding: 16px; overflow: auto;
+  max-height: calc(100vh - 120px); }
+.dlg-body.novideo { grid-template-columns: 1fr; }
+.dlg-body video { max-height: 70vh; max-width: 360px; width: 100%; border-radius: 8px; background: #000; }
+.dlg-body.yt video { max-width: 480px; }
+.transcript { white-space: pre-wrap; font-size: 14.5px; line-height: 1.6; }
+.src { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+
+.toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 20; }
+.toast { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent);
+  border-radius: 8px; padding: 9px 12px; box-shadow: var(--shadow); max-width: 380px; font-size: 13px; }
+.toast.done { border-left-color: var(--ok); } .toast.error { border-left-color: var(--err); }
+.spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent);
+  border-radius: 50%; animation: s 0.8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+@keyframes s { to { transform: rotate(360deg); } }
+
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); }
+  .dlg-body { grid-template-columns: 1fr; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎬 Видео-парсер</h1>
+  <form class="form" id="collect-form">
+    <input type="text" id="channel" placeholder="Канал: @username, ссылка TikTok или YouTube" autocomplete="off" required>
+    <select id="platform" title="Платформа для @имени без ссылки">
+      <option value="">Авто (@имя → TikTok)</option>
+      <option value="tiktok">TikTok</option>
+      <option value="youtube">YouTube</option>
+    </select>
+    <input type="number" id="limit" value="30" min="1" max="2000" style="width:80px" title="Сколько последних видео">
+    <button class="btn primary" id="collect-btn">Загрузить</button>
+  </form>
+</header>
+
+<div class="layout">
+  <aside>
+    <h2>Каналы</h2>
+    <div id="channels"><div class="hint" style="padding:6px">Пока пусто. Введите канал сверху.</div></div>
+    <div class="quick">
+      <h2 style="margin:0 0 4px">Текст по ссылке</h2>
+      <div class="hint">Любое видео TikTok или YouTube, даже не из списка.</div>
+      <form id="url-form">
+        <input type="text" id="video-url" placeholder="https://…/video/…" autocomplete="off" required>
+        <button class="btn" style="width:100%">Получить текст</button>
+      </form>
+    </div>
+  </aside>
+
+  <main>
+    <div class="bar" id="bar" hidden>
+      <div class="title" id="ch-title"></div>
+      <input type="search" id="filter" placeholder="Поиск по подписи…">
+      <select id="sort">
+        <option value="new">Сначала новые</option>
+        <option value="views">По просмотрам</option>
+        <option value="likes">По лайкам</option>
+        <option value="comments">По комментариям</option>
+      </select>
+      <span class="selbar" id="selbar" hidden>
+        <span class="hint" id="sel-count"></span>
+        <button class="btn small" id="sel-all">Выбрать все</button>
+        <button class="btn small" id="sel-clear">Снять</button>
+        <button class="btn small" id="sel-text" title="Получить текст для всех выбранных (по очереди)">📝 Текст</button>
+        <button class="btn small" id="sel-download" title="Скачать все выбранные">⬇ Скачать</button>
+        <button class="btn small danger" id="sel-delete">Удалить выбранные</button>
+      </span>
+      <button class="btn" id="refresh-btn">Обновить канал</button>
+      <button class="btn danger" id="channel-delete" title="Забыть канал, все его видео и файлы">Удалить канал</button>
+    </div>
+    <div id="videos"><div class="empty">Выберите канал слева или загрузите новый.</div></div>
+  </main>
+</div>
+
+<dialog id="dlg">
+  <div class="dlg-head">
+    <div class="t" id="dlg-title"></div>
+    <a class="btn small" id="dlg-open" target="_blank" rel="noopener">Открыть на сайте ↗</a>
+    <button class="btn small" id="dlg-copy">Копировать текст</button>
+    <a class="btn small" id="dlg-srt">.srt</a>
+    <button class="btn small" id="dlg-close">✕</button>
+  </div>
+  <div class="dlg-body" id="dlg-body"></div>
+</dialog>
+
+<div class="toasts" id="toasts"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const state = { channel: null, videos: [], channels: [], jobs: new Map(), selected: new Set() };
+
+const api = async (path, opts = {}) => {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || res.statusText);
+  return data;
+};
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (n) => {
+  if (n == null) return "–";
+  if (n >= 1e9) return (n / 1e9).toFixed(1).replace(".0", "") + " млрд";
+  if (n >= 1e6) return (n / 1e6).toFixed(1).replace(".0", "") + " млн";
+  if (n >= 1e4) return Math.round(n / 1e3) + " тыс";
+  return n.toLocaleString("ru-RU");
+};
+const dur = (s) => s == null ? "" : (s >= 3600 ? `${Math.floor(s / 3600)}:` : "") +
+  `${String(Math.floor(s % 3600 / 60)).padStart(s >= 3600 ? 2 : 1, "0")}:${String(s % 60).padStart(2, "0")}`;
+const date = (iso) => iso ? new Date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "numeric" }) : "";
+
+// --- toasts / jobs ---------------------------------------------------------
+function toast(job) {
+  let el = document.getElementById("t-" + job.id);
+  if (!el) { el = document.createElement("div"); el.id = "t-" + job.id; $("#toasts").prepend(el); }
+  el.className = "toast " + job.status;
+  const head = job.status === "running" ? '<span class="spin"></span>' : job.status === "done" ? "✓ " : "✕ ";
+  let extra = "";
+  const batch = job.ids && job.ids.length;
+  const nFailed = Object.keys(job.failed || {}).length;
+  if (batch) extra = `<div class="hint">${job.done_ids.length} из ${job.ids.length}${nFailed ? ` · ошибок: ${nFailed}` : ""}</div>`;
+  else if (job.status === "running" && job.kind === "transcript") extra = '<div class="hint">Субтитры или распознавание речи (whisper)…</div>';
+  if (job.status === "error") extra = `<div class="hint">${esc(job.error)}</div>`;
+  if (batch && job.status !== "running" && nFailed)
+    extra += `<div class="hint">${Object.values(job.failed).slice(0, 2).map(esc).join("<br>")}</div>`;
+  el.innerHTML = `${head}${esc(job.label)} <span class="hint">${job.seconds}с</span>${extra}`;
+  if (job.status !== "running") setTimeout(() => el.remove(), job.status === "error" ? 15000 : 4000);
+}
+
+function track(job, onDone) {
+  state.jobs.set(job.id, { job, onDone });
+  toast(job);
+}
+
+async function pollJobs() {
+  for (const [id, entry] of state.jobs) {
+    try {
+      const job = await api("/api/jobs/" + id);
+      toast(job);
+      if (job.ids && job.ids.length && job.done_ids.length !== entry.seen) {
+        entry.seen = job.done_ids.length;
+        entry.job = job;
+        if (job.status === "running") refreshVideos();
+      }
+      if (job.status !== "running") {
+        state.jobs.delete(id);
+        if (job.status === "done" && entry.onDone) entry.onDone(job.result);
+        renderVideos();
+      }
+    } catch { state.jobs.delete(id); }
+  }
+}
+setInterval(pollJobs, 1000);
+const busy = (kind, id) => [...state.jobs.values()].some(({ job }) => job.kind === kind &&
+  (job.key === id || ((job.ids || []).includes(id) && !(job.done_ids || []).includes(id))));
+
+async function refreshVideos() {
+  if (!state.channel) return;
+  const { platform, username } = state.channel;
+  state.videos = await api(`/api/videos?platform=${encodeURIComponent(platform)}&username=${encodeURIComponent(username)}`);
+  renderVideos();
+}
+
+// --- channels --------------------------------------------------------------
+async function loadChannels() {
+  state.channels = await api("/api/channels");
+  const box = $("#channels");
+  if (!state.channels.length) return;
+  box.innerHTML = state.channels.map((c) => {
+    const active = state.channel && state.channel.platform === c.platform && state.channel.username === c.username;
+    const sub = [c.platform === "youtube" ? "YouTube" : "TikTok", `${c.videos} видео`,
+      c.followers != null ? `${num(c.followers)} подп.` : null].filter(Boolean).join(" · ");
+    return `<div class="ch ${active ? "active" : ""}" data-p="${esc(c.platform)}" data-u="${esc(c.username)}">
+      <div class="av ${esc(c.platform)}">${esc((c.nickname || c.username)[0].toUpperCase())}</div>
+      <div class="meta"><div class="name">${esc(c.nickname || "@" + c.username)}</div><div class="sub">${esc(sub)}</div></div></div>`;
+  }).join("");
+  box.querySelectorAll(".ch").forEach((el) => el.onclick = () => openChannel(el.dataset.p, el.dataset.u));
+}
+
+async function openChannel(platform, username) {
+  state.channel = { platform, username };
+  localStorage.setItem("last", JSON.stringify(state.channel));
+  state.videos = await api(`/api/videos?platform=${encodeURIComponent(platform)}&username=${encodeURIComponent(username)}`);
+  const c = state.channels.find((x) => x.platform === platform && x.username === username) || {};
+  $("#bar").hidden = false;
+  const link = platform === "youtube" ? `https://www.youtube.com/@${username}` : `https://www.tiktok.com/@${username}`;
+  $("#ch-title").innerHTML = `${esc(c.nickname || "@" + username)} <small><a href="${link}" target="_blank" rel="noopener">@${esc(username)}</a> · ${state.videos.length} видео${c.followers != null ? " · " + num(c.followers) + " подписчиков" : ""}</small>`;
+  renderVideos();
+  loadChannels();
+}
+
+async function collect(channel, platform, limit) {
+  const job = await api("/api/collect", { method: "POST", body: JSON.stringify({ channel, platform: platform || null, limit }) });
+  track(job, async (res) => { await loadChannels(); openChannel(res.platform, res.username); });
+}
+
+$("#collect-form").onsubmit = async (e) => {
+  e.preventDefault();
+  try { await collect($("#channel").value, $("#platform").value, +$("#limit").value || 30); $("#channel").value = ""; }
+  catch (err) { toast({ id: "x" + Date.now(), status: "error", label: "Канал", error: err.message, seconds: 0 }); }
+};
+$("#refresh-btn").onclick = () => state.channel &&
+  collect((state.channel.platform === "youtube" ? "yt:@" : "@") + state.channel.username, state.channel.platform, +$("#limit").value || 30);
+
+// --- videos ----------------------------------------------------------------
+function sortedVideos() {
+  const q = $("#filter").value.trim().toLowerCase();
+  let list = state.videos.filter((v) => !q || `${v.title || ""} ${v.description || ""} ${v.hashtags.join(" ")}`.toLowerCase().includes(q));
+  const key = $("#sort").value;
+  if (key !== "new") list = [...list].sort((a, b) => (b[key] ?? -1) - (a[key] ?? -1));
+  return list;
+}
+
+function renderVideos() {
+  const box = $("#videos");
+  if (!state.channel) return;
+  const list = sortedVideos();
+  if (!list.length) { box.innerHTML = '<div class="empty">Нет видео.</div>'; return; }
+  box.innerHTML = `<div class="grid ${esc(state.channel.platform)}">` + list.map((v) => {
+    const cap = v.title || v.description || "(без подписи)";
+    const dl = busy("download", v.video_id), tr = busy("transcript", v.video_id);
+    const badges = [v.has_media ? "mp4" : "", v.has_transcript ? "текст" : ""].filter(Boolean)
+      .map((b) => `<span class="badge">${b}</span>`).join("");
+    const stats = [`👁 ${num(v.views)}`, v.likes != null ? `❤ ${num(v.likes)}` : null,
+      v.comments != null ? `💬 ${num(v.comments)}` : null].filter(Boolean).map((s) => `<span>${s}</span>`).join("");
+    return `<div class="card ${state.selected.has(v.video_id) ? "selected" : ""}" data-id="${esc(v.video_id)}">
+      <div class="thumb" data-act="view">${v.thumb ? `<img loading="lazy" src="${esc(v.thumb)}" alt="">` : ""}
+        <div class="badges">${badges}</div>${v.duration ? `<span class="dur">${dur(v.duration)}</span>` : ""}
+        <span class="pick" data-act="pick" title="Выбрать">${state.selected.has(v.video_id) ? "✓" : ""}</span></div>
+      <div class="body">
+        <div class="cap" title="${esc(cap)}">${esc(cap)}</div>
+        <div class="stats">${stats}</div>
+        <div class="date"><span>${date(v.posted_at)}</span><a href="${esc(v.url)}" target="_blank" rel="noopener">открыть ↗</a></div>
+        <div class="actions">
+          <button class="btn small" data-act="text" ${tr ? "disabled" : ""}>${tr ? '<span class="spin"></span>' : ""}📝 Текст</button>
+          ${v.has_media ? `<button class="btn small" data-act="view">▶ Смотреть</button>`
+            : `<button class="btn small" data-act="download" ${dl ? "disabled" : ""}>${dl ? '<span class="spin"></span>' : "⬇ "}Скачать</button>`}
+        </div>
+      </div></div>`;
+  }).join("") + "</div>";
+  renderSelection();
+}
+
+function renderSelection() {
+  const n = [...state.selected].filter((id) => state.videos.some((v) => v.video_id === id)).length;
+  $("#selbar").hidden = !n;
+  $("#sel-count").textContent = `выбрано: ${n}`;
+  disarm($("#sel-delete"), "Удалить выбранные");
+}
+$("#filter").oninput = renderVideos;
+$("#sort").onchange = renderVideos;
+
+$("#videos").onclick = async (e) => {
+  const act = e.target.closest("[data-act]")?.dataset.act;
+  e.stopPropagation();
+  const id = e.target.closest(".card")?.dataset.id;
+  if (!act || !id) return;
+  const v = state.videos.find((x) => x.video_id === id);
+  try {
+    if (act === "download") {
+      const job = await api(`/api/videos/${id}/download`, { method: "POST" });
+      track(job, () => { v.has_media = true; renderVideos(); });
+      renderVideos();
+    } else if (act === "text") {
+      if (v.has_transcript) return showVideo(v);
+      const job = await api(`/api/videos/${id}/transcript`, { method: "POST", body: "{}" });
+      track(job, () => { v.has_transcript = true; renderVideos(); showVideo(v); });
+      renderVideos();
+    } else if (act === "view") {
+      showVideo(v);
+    } else if (act === "pick") {
+      state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id);
+      renderVideos();
+    }
+  } catch (err) { toast({ id: "x" + Date.now(), status: "error", label: act, error: err.message, seconds: 0 }); }
+};
+
+// --- forgetting videos / channels ------------------------------------------
+// Two-step buttons instead of confirm(): first click arms, second deletes.
+function arm(btn, label) {
+  if (btn.classList.contains("armed")) return true;
+  btn.classList.add("armed");
+  btn.dataset.label = btn.textContent;
+  btn.textContent = label;
+  clearTimeout(btn._t);
+  btn._t = setTimeout(() => disarm(btn), 4000);
+  return false;
+}
+function disarm(btn, label) {
+  btn.classList.remove("armed");
+  btn.textContent = label || btn.dataset.label || btn.textContent;
+}
+const mb = (bytes) => bytes >= 1e6 ? ` · освобождено ${(bytes / 1e6).toFixed(1)} МБ` : "";
+const note = (label, status = "done") => toast({ id: "n" + Date.now(), status, label, seconds: 0 });
+
+$("#sel-all").onclick = () => { sortedVideos().forEach((v) => state.selected.add(v.video_id)); renderVideos(); };
+$("#sel-clear").onclick = () => { state.selected.clear(); renderVideos(); };
+async function runBatch(action) {
+  const ids = sortedVideos().map((v) => v.video_id).filter((id) => state.selected.has(id));
+  if (!ids.length) return;
+  try {
+    const job = await api("/api/videos/batch", { method: "POST", body: JSON.stringify({ ids, action }) });
+    track(job, refreshVideos);
+    state.selected.clear();
+    renderVideos();
+  } catch (err) { toast({ id: "x" + Date.now(), status: "error", label: action, error: err.message, seconds: 0 }); }
+}
+$("#sel-text").onclick = () => runBatch("transcript");
+$("#sel-download").onclick = () => runBatch("download");
+
+$("#sel-delete").onclick = async () => {
+  const ids = [...state.selected].filter((id) => state.videos.some((v) => v.video_id === id));
+  if (!ids.length || !arm($("#sel-delete"), `Точно удалить ${ids.length}?`)) return;
+  const res = await api("/api/videos/delete", { method: "POST", body: JSON.stringify({ ids }) });
+  state.selected.clear();
+  note(`Удалено видео: ${res.deleted}${mb(res.freed_bytes)}`);
+  await loadChannels();
+  openChannel(state.channel.platform, state.channel.username);
+};
+$("#channel-delete").onclick = async () => {
+  const c = state.channel;
+  if (!c || !arm($("#channel-delete"), "Точно удалить канал?")) return;
+  const res = await api(`/api/channels/${encodeURIComponent(c.platform)}/${encodeURIComponent(c.username)}`, { method: "DELETE" });
+  disarm($("#channel-delete"), "Удалить канал");
+  note(`Канал @${c.username} удалён, видео: ${res.deleted}${mb(res.freed_bytes)}`);
+  state.channel = null; state.videos = []; state.selected.clear();
+  localStorage.removeItem("last");
+  $("#bar").hidden = true;
+  $("#videos").innerHTML = '<div class="empty">Выберите канал слева или загрузите новый.</div>';
+  await loadChannels();
+  if (!state.channels.length) $("#channels").innerHTML = '<div class="hint" style="padding:6px">Пока пусто. Введите канал сверху.</div>';
+};
+
+// --- dialog ----------------------------------------------------------------
+async function showVideo(v) {
+  $("#dlg-title").textContent = v.title || v.description || v.video_id;
+  $("#dlg-open").href = v.url;
+  const body = $("#dlg-body");
+  body.className = "dlg-body" + (v.has_media ? "" : " novideo") + (v.platform === "youtube" ? " yt" : "");
+  const player = v.has_media ? `<video controls preload="metadata" src="/files/video/${encodeURIComponent(v.video_id)}"></video>` : "";
+  let text = '<div class="hint">Текста пока нет. Нажмите «Получить текст» на карточке.</div>';
+  $("#dlg-srt").hidden = true;
+  if (v.has_transcript) {
+    try {
+      const t = await api(`/api/videos/${v.video_id}/transcript`);
+      text = `<div class="src">Источник: ${esc(srcLabel(t.source))}</div><div class="transcript" id="tr-text">${esc(t.text) || "<i>Речь не найдена (только музыка/звуки).</i>"}</div>`;
+      $("#dlg-srt").href = `/files/transcript/${v.video_id}.srt`;
+      $("#dlg-srt").hidden = !t.has_srt;
+    } catch {}
+  }
+  body.innerHTML = `${player}<div>${text}</div>`;
+  if (!$("#dlg").open) $("#dlg").showModal();
+}
+const srcLabel = (s) => !s ? "?" : s.startsWith("subtitles:") ? `субтитры автора (${s.split(":")[1]})`
+  : s.startsWith("auto:") ? `автосубтитры YouTube (${s.split(":")[1]})` : s.startsWith("whisper") ? "распознавание речи (whisper)" + (s.includes("no speech") ? ", речь не найдена" : "") : s;
+$("#dlg-close").onclick = () => $("#dlg").close();
+$("#dlg").addEventListener("close", () => { const vid = $("#dlg video"); if (vid) vid.pause(); });
+$("#dlg-copy").onclick = async () => {
+  const t = $("#tr-text")?.innerText; if (!t) return;
+  await navigator.clipboard.writeText(t);
+  $("#dlg-copy").textContent = "Скопировано ✓"; setTimeout(() => $("#dlg-copy").textContent = "Копировать текст", 1500);
+};
+
+$("#url-form").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const job = await api("/api/transcript-url", { method: "POST", body: JSON.stringify({ url: $("#video-url").value }) });
+    track(job, async (res) => {
+      await loadChannels();
+      showVideo({ video_id: res.video_id, platform: res.platform, url: res.url, title: res.title, has_media: !!res.video_path, has_transcript: true });
+    });
+    $("#video-url").value = "";
+  } catch (err) { toast({ id: "x" + Date.now(), status: "error", label: "Текст по ссылке", error: err.message, seconds: 0 }); }
+};
+
+// --- start -----------------------------------------------------------------
+(async () => {
+  await loadChannels();
+  let last = null;
+  try { last = JSON.parse(localStorage.getItem("last")); } catch {}
+  const pick = (last && state.channels.find((c) => c.platform === last.platform && c.username === last.username)) || state.channels[0];
+  if (pick) openChannel(pick.platform, pick.username);
+  for (const job of await api("/api/jobs")) if (job.status === "running") track(job);
+})();
+</script>
+</body>
+</html>
