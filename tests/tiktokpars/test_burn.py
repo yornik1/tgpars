@@ -207,3 +207,53 @@ def test_expire_once(env):  # noqa: F811
     assert burn.expire(s, lambda k, **d: events.append(d["reason"]))
     assert not burn.expire(s, lambda k, **d: events.append(d["reason"]))
     assert events == ["window"]
+
+
+def test_only_chosen_steps_run(env, monkeypatch):  # noqa: F811
+    store = env.store
+    _watch(store, "mine", added_at=NOW, last_discover_at=NOW)
+    _add_video(store, "old1", username="mine", posted_at=NOW - timedelta(days=90),
+               first_seen_at=NOW - timedelta(days=90))
+    _add_video(store, "card1", username="mine")
+    _card(store, "card1", score=9)
+    listed = []
+    monkeypatch.setattr(service, "collect_channel",
+                        lambda st, ch, *, limit, **kw: listed.append(ch.handle) or [])
+
+    burn.start(store.sessions, now=NOW, chosen=["dig"])
+    assert burn.status(store.sessions)["steps"] == ["dig"]
+    burn.tick(store, lambda *a, **k: None)
+    items = _items(store)
+    assert ("card1", "dig") in items
+    assert ("old1", "transcribe") not in items and listed == []
+
+
+def test_deeper_without_older_takes_only_newly_listed_videos(env, monkeypatch):  # noqa: F811
+    store = env.store
+    _watch(store, "mine", added_at=NOW, last_discover_at=NOW)
+    _add_video(store, "old1", username="mine", posted_at=NOW - timedelta(days=90),
+               first_seen_at=NOW - timedelta(days=90))
+
+    def fake_listing(st, ch, *, limit, **kw):
+        _add_video(st, "new1", username="mine", posted_at=NOW - timedelta(days=200),
+                   first_seen_at=datetime.now(UTC))
+        return []
+
+    monkeypatch.setattr(service, "collect_channel", fake_listing)
+    burn.start(store.sessions, now=NOW - timedelta(seconds=1), chosen=("deeper",))
+    burn.tick(store, lambda *a, **k: None)
+    items = _items(store)
+    assert ("new1", "transcribe") in items
+    assert ("old1", "transcribe") not in items
+
+
+def test_start_rejects_unknown_step_and_defaults_to_all(env):  # noqa: F811
+    store = env.store
+    try:
+        burn.start(store.sessions, chosen=["bogus"])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown step accepted")
+    burn.start(store.sessions, chosen=[])
+    assert burn.steps(store.sessions) == burn.ALL_STEPS

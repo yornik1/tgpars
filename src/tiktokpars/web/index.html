@@ -158,6 +158,8 @@ h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: v
 .gauge .v { font-size: 26px; font-weight: 700; }
 .gbar { height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; margin: 8px 0 6px; }
 .gbar i { display: block; height: 100%; background: linear-gradient(90deg, var(--good), var(--warn)); }
+.burnstep { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; cursor: pointer; }
+.burnstep input { margin-top: 3px; }
 .burnbox { padding: 14px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
 .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 8px; }
 .tile { padding: 12px 14px; } .tile .v { font-size: 20px; font-weight: 700; } .tile .l { font-size: 12px; color: var(--muted); }
@@ -672,18 +674,26 @@ async function openBurn() {
   const stopAt = `${Math.round(p.cap * 100)}% окна или ${p.resets_at ? "в " + hm(p.resets_at) : "через 5 ч"}`;
   $("#burn-plan").innerHTML = `
     <div>${free == null ? "Сколько свободно — пока неизвестно (снимка квоты ещё нет)." : `Свободно ~${esc(free)}% окна ${esc(until)}.`}</div>
-    <div><b>План:</b><ol>
-      <li>проверить в вебе ${esc(p.undug)} лучших карточек (оценка от ${esc(p.dig_min_score)}/10);</li>
-      <li>разобрать ${esc(p.unprocessed)} уже найденных, но не разобранных видео каналов;</li>
-      <li>подгрузить ещё до ${esc(p.deep_listing)} видео с каждого канала (${esc(p.channels)}) и разобрать их.</li>
-    </ol></div>
-    <div class="small">Где проверка в вебе советует прототип — соберу его сама. Остановлюсь на ${esc(stopAt)}. Дневные лимиты на это время не действуют.</div>
+    <div><b>Что делать</b> <span class="muted small">(снимите лишнее)</span>:
+      <label class="burnstep"><input type="checkbox" name="burn-step" value="dig" ${p.undug ? "checked" : "disabled"}> проверить в вебе ${esc(p.undug)} лучших карточек (оценка от ${esc(p.dig_min_score)}/10) — где советует прототип, соберу его сама</label>
+      <label class="burnstep"><input type="checkbox" name="burn-step" value="older" ${p.unprocessed ? "checked" : "disabled"}> разобрать ${esc(p.unprocessed)} уже найденных, но не разобранных видео каналов</label>
+      <label class="burnstep"><input type="checkbox" name="burn-step" value="deeper" ${p.channels ? "checked" : "disabled"}> подгрузить ещё до ${esc(p.deep_listing)} видео с каждого канала (${esc(p.channels)}) и разобрать их</label>
+    </div>
+    <div class="small">Остановлюсь на ${esc(stopAt)}. Дневные лимиты на это время не действуют.</div>
     ${state.ov?.worker_alive ? "" : '<div class="weak">Обработка сейчас остановлена — план начнёт выполняться после её запуска.</div>'}`;
-  $("#burn-go").disabled = false;
+  burnSteps();
 }
+function burnSteps() {
+  const steps = [...document.querySelectorAll('input[name="burn-step"]:checked')].map(i => i.value);
+  $("#burn-go").disabled = !steps.length;
+  return steps;
+}
+$("#burn-plan").onchange = burnSteps;
 $("#burn-go").onclick = async () => {
+  const steps = burnSteps();
+  if (!steps.length) return;
   $("#burn-go").disabled = true;
-  try { await api("/api/burn/start", { method: "POST" }); say("🔥 Запущено — прогресс в строке над лентой и в «Статистике»"); }
+  try { await api("/api/burn/start", { method: "POST", body: JSON.stringify({ steps }) }); say("🔥 Запущено — прогресс в строке над лентой и в «Статистике»"); }
   catch (err) { fail(err); }
   $("#burn-dlg").close();
   loadOverview();

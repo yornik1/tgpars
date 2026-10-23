@@ -614,6 +614,9 @@ def test_burn_start_stop_and_status(tmp_path, monkeypatch):
     assert on["active"] and on["until"]
     assert client.get("/api/pipeline/status").json()["burn"]["active"] is True
     assert client.post("/api/burn/start", headers={"Origin": "https://evil.example"}).status_code == 403
+    picked = client.post("/api/burn/start", json={"steps": ["older"]}).json()
+    assert picked["steps"] == ["older"]
+    assert client.post("/api/burn/start", json={"steps": ["bogus"]}).status_code == 400
     assert on["started_at"] and on["progress"]["distilled"] == 0
     off = client.post("/api/burn/stop").json()
     assert off["active"] is False

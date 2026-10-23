@@ -363,6 +363,10 @@ class TranscriptBody(BaseModel):
     refresh: bool = False
 
 
+class BurnBody(BaseModel):
+    steps: list[str] | None = None  # subset of burn.ALL_STEPS; empty/None = all
+
+
 class UrlBody(BaseModel):
     url: str
 
@@ -938,8 +942,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return burn.plan(sessions)
 
     @app.post("/api/burn/start")
-    def burn_start() -> dict[str, Any]:
-        state = burn.start(sessions)
+    def burn_start(body: BurnBody | None = None) -> dict[str, Any]:
+        try:
+            state = burn.start(sessions, chosen=body.steps if body else None)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         events()("burn_started", until=state["until"], cap=state["cap"])
         return state
 

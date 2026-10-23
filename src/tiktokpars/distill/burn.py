@@ -2,11 +2,13 @@
 
 While burn mode is on (until the window resets or reaches ``burn_cap``):
   * daily limits are ignored;
-  * when the queues run dry, work is added in this order:
-      1. Opus dig for every useful card scored at least ``burn_dig_min_score``
-         that has no dig yet (best score first);
-      2. older videos of the watched channels (already listed ones first, then a
-         deeper listing of each channel, once per burn);
+  * when the queues run dry, work is added from the steps the person ticked
+    (all three by default):
+      ``dig``    Opus dig for every useful card scored at least ``burn_dig_min_score``
+                 that has no dig yet (best score first);
+      ``older``  already listed, never processed videos of the watched channels;
+      ``deeper`` a deeper listing of each channel (once per burn) and the videos
+                 it found;
   * a dig that says «стоит PoC» queues the prototype by itself.
 
 The daemon calls :func:`tick` every minute; the state lives in pipeline_settings,
@@ -42,6 +44,8 @@ log = logging.getLogger("tiktokpars.distill.burn")
 UNTIL = "burn_until"
 STARTED = "burn_started_at"
 LISTED = "burn_listed"  # burn session id whose deeper channel listing was done
+STEPS = "burn_steps"  # comma-separated subset of ALL_STEPS chosen at start
+ALL_STEPS = ("dig", "older", "deeper")
 WINDOW = timedelta(hours=5)
 REFILL_WHEN_BELOW = 2  # keep at least this many items waiting in a lane
 REFILL_BATCH = 4
@@ -86,6 +90,7 @@ def status(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
         "until": end.isoformat() if end else None,
         "started_at": started.isoformat() if started else None,
         "cap": cfg.get(sessions, "burn_cap"),
+        "steps": list(steps(sessions)),
         "five_hour": snap.five_hour if snap else None,
         # Progress since the start: videos turned into cards, web checks, prototypes.
         "progress": {
@@ -104,9 +109,33 @@ def is_active(sessions: Any, now: datetime | None = None) -> bool:
     return bool(end and end > (now or datetime.now(UTC)))
 
 
-def start(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
-    """Burn until the current 5-hour window resets (or 5 h from now if unknown)."""
+def steps(sessions: Any) -> tuple[str, ...]:
+    """The steps of the current burn; all of them when none were saved."""
+    with sessions() as session:
+        row = session.get(PipelineSetting, STEPS)
+        raw = row.value if row is not None else ""
+    chosen = tuple(s for s in ALL_STEPS if s in raw.split(","))
+    return chosen or ALL_STEPS
+
+
+def start(sessions: Any, now: datetime | None = None,
+          chosen: tuple[str, ...] | list[str] | None = None) -> dict[str, Any]:
+    """Burn until the current 5-hour window resets (or 5 h from now if unknown).
+
+    ``chosen`` picks the steps (see the module doc); None or empty = all of them.
+    """
     now = now or datetime.now(UTC)
+    unknown = set(chosen or ()) - set(ALL_STEPS)
+    if unknown:
+        raise ValueError(f"unknown burn steps {sorted(unknown)}; expected {ALL_STEPS}")
+    value = ",".join(s for s in ALL_STEPS if s in (chosen or ALL_STEPS))
+    with sessions() as session:
+        row = session.get(PipelineSetting, STEPS)
+        if row is None:
+            session.add(PipelineSetting(key=STEPS, value=value))
+        else:
+            row.value = value
+        session.commit()
     snap = latest_quota(sessions)
     reset = as_utc(snap.five_hour_resets_at) if snap else None
     end = reset if reset and now < reset <= now + WINDOW else now + WINDOW
@@ -188,11 +217,19 @@ def plan(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
     }
 
 
-def queue_older_videos(sessions: Any, limit: int = REFILL_BATCH) -> int:
-    """Transcribe already-listed videos of watched channels that never entered the pipeline."""
+def queue_older_videos(sessions: Any, limit: int = REFILL_BATCH,
+                       seen_since: datetime | None = None) -> int:
+    """Transcribe already-listed videos of watched channels that never entered the pipeline.
+
+    ``seen_since`` keeps only videos first listed at/after that moment (the ones a
+    deeper listing of this burn found).
+    """
+    query = _unprocessed()
+    if seen_since is not None:
+        query = query.where(Video.first_seen_at >= seen_since)
     with sessions() as session:
         rows = session.execute(
-            _unprocessed()
+            query
             .order_by(func.coalesce(Video.posted_at, Video.first_seen_at).desc())
             .limit(limit)
         ).scalars().all()
@@ -236,13 +273,17 @@ def tick(store: service.Store, emit: EventFn, now: datetime | None = None) -> st
         stop(sessions)
         emit("burn_done", reason="cap", five_hour=snap.five_hour)
         return "done:cap"
+    chosen = steps(sessions)
     added = 0
-    if _waiting(sessions, ("dig", "poc")) < REFILL_WHEN_BELOW:
+    if "dig" in chosen and _waiting(sessions, ("dig", "poc")) < REFILL_WHEN_BELOW:
         added += queue_undug_cards(sessions)
     if _waiting(sessions, ("transcribe", "triage", "distill")) < REFILL_WHEN_BELOW:
-        older = queue_older_videos(sessions)
-        if not older and list_deeper(store, end.isoformat()):
-            older = queue_older_videos(sessions)
+        # Without «older» only the videos the deeper listing of this burn found go in.
+        since = None if "older" in chosen else cfg.get_time(sessions, STARTED)
+        older = queue_older_videos(sessions, seen_since=since) if (
+            "older" in chosen or "deeper" in chosen) else 0
+        if not older and "deeper" in chosen and list_deeper(store, end.isoformat()):
+            older = queue_older_videos(sessions, seen_since=since)
         added += older
     return f"refill:{added}"
 
