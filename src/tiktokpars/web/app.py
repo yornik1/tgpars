@@ -195,7 +195,7 @@ def account_json(a: Account, count: int) -> dict[str, Any]:
 # The daemon writes its heartbeat every 30 s; three missed beats = not running.
 WORKER_ALIVE_S = 90
 PROFILE_MAX_CHARS = 20_000
-UNDO_KINDS = ("up", "down", "star")
+UNDO_KINDS = ("up", "down", "star", "done", "todo")
 # «+ Добавить канал» estimate when there is no history yet.
 DEFAULT_TOKENS_PER_VIDEO = 15_000
 DEFAULT_SECONDS_PER_VIDEO = 60
@@ -631,25 +631,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/feed")
     def feed_get(
-        view: Literal["feed", "today", "archive"] = "feed",
+        view: Literal["feed", "today", "archive", "todo", "done"] = "feed",
         category: str | None = None,
         q: str | None = None,
         rejected: int = 0,
         offset: int = 0,
         limit: int = 50,
     ) -> dict[str, Any]:
-        """``feed`` (main screen): {"new", "best", "weak"}; ``archive``: {"cards"}."""
+        """``feed`` («Входящие»): {"ready", "new", "best", "weak", "counts"};
+        ``todo`` («Сделать»), ``done`` («Архив»), ``archive`` (search / «Отсеяно»): {"cards"}."""
         with sessions() as session:
-            if view != "archive":
+            if view in ("feed", "today"):
                 data = feed.main_feed(
                     session, limit=cfg.get(sessions, "today_limit"),
                     min_score=cfg.get(sessions, "today_min_score"), category=category or None)
                 return {"view": "feed", **data, "categories": CATEGORY_LABELS}
-            cards = feed.archive(
-                session, category=category or None, q=(q or "").strip() or None,
-                rejected=bool(rejected), limit=max(1, min(limit, 200)), offset=max(0, offset),
-            )
-        return {"view": view, "cards": cards, "categories": CATEGORY_LABELS}
+            if view == "todo":
+                cards = feed.todo_list(session, category=category or None)
+            else:
+                cards = feed.archive(
+                    session, category=category or None, q=(q or "").strip() or None,
+                    rejected=bool(rejected), done=view == "done",
+                    limit=max(1, min(limit, 200)), offset=max(0, offset),
+                )
+            counts = feed.counts(session)
+        return {"view": view, "cards": cards, "counts": counts, "categories": CATEGORY_LABELS}
 
     @app.get("/api/cards/{video_id}")
     def card_get(video_id: str) -> dict[str, Any]:

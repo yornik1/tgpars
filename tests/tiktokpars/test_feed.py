@@ -118,7 +118,8 @@ def test_main_feed_without_best_when_enough_new_and_weak_flag(sessions):
         s.commit()
         main = feed.main_feed(s, now=NOW)
         assert main["new"] == [] and len(main["best"]) == 4 and main["weak"] is True
-        assert feed.main_feed(s, category="money", now=NOW) == {"new": [], "best": [], "weak": False}
+        assert feed.main_feed(s, category="money", now=NOW) == {
+            "ready": [], "new": [], "best": [], "weak": False, "counts": {"todo": 0, "done": 0}}
 
 
 def test_down_and_trash_hide_from_the_feed(sessions):
@@ -297,3 +298,78 @@ def test_dismissing_a_card_hides_its_whole_cluster(sessions):
     feed.undo_feedback(sessions, "d1", "down")
     with sessions() as s:
         assert feed.new_findings(s, now=NOW)[0]["video_id"] == "d1"
+
+
+def ids(cards):
+    return [c["video_id"] for c in cards]
+
+
+def inbox(sessions):
+    with sessions() as s:
+        m = feed.main_feed(s, now=NOW)
+    return ids(m["ready"]) + ids(m["new"]) + ids(m["best"])
+
+
+def test_done_and_todo_take_a_card_out_of_the_inbox(sessions):
+    with sessions() as s:
+        for vid, score in (("a", 8), ("b", 7), ("c", 6), ("d", 5)):
+            add_video(s, vid)
+            add_card(s, vid, score)
+        s.commit()
+    feed.apply_feedback(sessions, "a", "done")
+    feed.apply_feedback(sessions, "b", "todo")
+    feed.apply_feedback(sessions, "c", "up")  # 👍 is taste only: the card stays
+    assert inbox(sessions) == ["c", "d"]
+    with sessions() as s:
+        assert ids(feed.todo_list(s)) == ["b"]
+        assert ids(feed.archive(s, done=True)) == ["a"]
+        assert feed.counts(s) == {"todo": 1, "done": 1}
+    # ✓ on a 📌 card moves it to the archive; undo ✓ brings it back to the inbox.
+    feed.apply_feedback(sessions, "b", "done")
+    with sessions() as s:
+        assert feed.todo_list(s) == [] and ids(feed.archive(s, done=True)) == ["b", "a"]
+    assert feed.undo_feedback(sessions, "b", "done")
+    assert "b" in inbox(sessions)
+
+
+def test_done_hides_near_duplicates_too(sessions):
+    with sessions() as s:
+        add_video(s, "a")
+        add_card(s, "a", 8, cluster=1)
+        add_video(s, "a2")
+        add_card(s, "a2", 6, cluster=1)
+        add_video(s, "z")
+        add_card(s, "z", 5)
+        s.commit()
+    feed.apply_feedback(sessions, "a", "done")
+    assert inbox(sessions) == ["z"]
+
+
+def test_finished_check_heads_the_inbox_until_handled(sessions):
+    with sessions() as s:
+        for vid, score in (("top", 9), ("dug", 5)):
+            add_video(s, vid)
+            add_card(s, vid, score)
+        s.commit()
+    feed.apply_feedback(sessions, "dug", "star")
+    assert inbox(sessions) == ["top", "dug"]  # the check is not done yet
+    with sessions() as s:
+        add_card(s, "dug", None, kind="dig")
+        s.commit()
+        assert ids(feed.main_feed(s, now=NOW)["ready"]) == ["dug"]
+    assert inbox(sessions) == ["dug", "top"]
+    feed.apply_feedback(sessions, "dug", "todo")
+    assert inbox(sessions) == ["top"]
+
+
+def test_rejected_view_includes_thumbs_down(sessions):
+    with sessions() as s:
+        add_video(s, "a")
+        add_card(s, "a", 8)
+        add_video(s, "r")
+        add_card(s, "r", None, useful=False, kind="triage")
+        s.commit()
+    feed.apply_feedback(sessions, "a", "down")
+    with sessions() as s:
+        assert sorted(ids(feed.archive(s, rejected=True))) == ["a", "r"]
+        assert feed.archive(s, done=True) == []

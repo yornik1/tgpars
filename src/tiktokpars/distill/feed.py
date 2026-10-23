@@ -1,6 +1,9 @@
-"""The feed: «Новые находки» (cards made in the last 48 h, one per cluster),
-«Лучшее из того, что есть» (the best older cards when there are few new ones) and
-the archive, plus what each feedback button does to the queues and the profile.
+"""The feed is an inbox. Each useful card sits in «Входящие» until the person
+decides: ✓ done -> «Архив», 📌 todo -> «Сделать», 👎 -> «Отсеяно».
+
+Inbox sections: «Готовы проверки» (🔎/🧪 asked for and finished), «Новые
+карточки» (made in the last 48 h, one per cluster) and «Лучшее из того, что
+есть» (the best older unhandled cards when there are few new ones).
 
 "New" is about when the CARD was made (``Analysis.created_at``), not when the video
 was posted: a card about a year-old video found by «🔥 Потратить остаток» is news too.
@@ -12,6 +15,8 @@ was posted: a card about a year-old video found by «🔥 Потратить о�
 | star   | dig queued (no card yet -> distill first, then dig)     | +1 category    |
 | poc    | poc queued (no dig yet -> dig first, then poc)          | --             |
 | trash  | every stage of the video -> removed                     | --             |
+| done   | card leaves the inbox (and «Сделать») for «Архив»       | --             |
+| todo   | card leaves the inbox for «Сделать»                     | --             |
 
 star/poc bypass the daily limits. "Then dig/poc" is done by the pipeline: after
 distill/dig it checks for a star/poc feedback row on the video.
@@ -23,7 +28,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..db.models import Analysis, Feedback, PipelineItem, ProfileStat, Video, as_utc, iso_utc
@@ -33,7 +38,9 @@ from .prompts import CATEGORY_LABELS
 NEW_WINDOW = timedelta(hours=48)
 FILL_BELOW = 3  # fewer new findings than this -> show «Лучшее из того, что есть»
 WEAK_BELOW = 5  # the best card scores less -> «пока слабое — добавьте каналы»
-KINDS = ("up", "down", "star", "poc", "trash")
+KINDS = ("up", "down", "star", "poc", "trash", "done", "todo")
+# done and todo exclude each other: the latest one wins.
+EXCLUSIVE = {"up": "down", "down": "up", "done": "todo", "todo": "done"}
 
 
 def _video_date(v: Video) -> datetime | None:
@@ -45,6 +52,31 @@ def _hidden_ids(session: Session) -> set[str]:
     down = session.scalars(select(Feedback.video_id).where(Feedback.kind.in_(("down", "trash")))).all()
     removed = session.scalars(select(PipelineItem.video_id).where(PipelineItem.status == "removed")).all()
     return set(down) | set(removed)
+
+
+def _handled_ids(session: Session) -> set[str]:
+    """Videos the person already decided on: ✓ done or 📌 todo."""
+    return set(session.scalars(select(Feedback.video_id).where(Feedback.kind.in_(("done", "todo")))))
+
+
+def _clusters_of(session: Session, ids: set[str]) -> set[int]:
+    if not ids:
+        return set()
+    return set(session.scalars(select(Analysis.cluster_id).where(
+        Analysis.kind == "distill", Analysis.cluster_id.is_not(None), Analysis.video_id.in_(ids))))
+
+
+def _cards_for(session: Session, ids: list[str]) -> list[dict[str, Any]]:
+    """card_json of each id's distill card, in the order of ``ids``."""
+    out = []
+    for vid in ids:
+        row = session.execute(
+            select(Analysis, Video).join(Video, Video.video_id == Analysis.video_id)
+            .where(Analysis.video_id == vid, Analysis.kind == "distill")
+        ).first()
+        if row is not None:
+            out.append(card_json(session, row[1], row[0]))
+    return out
 
 
 def _loads(text: str | None) -> dict[str, Any]:
@@ -137,14 +169,41 @@ def new_findings(
     since: datetime | None = None,
     category: str | None = None,
     now: datetime | None = None,
+    exclude: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Cards MADE since ``since`` (default: the last 48 h) scored at least
+    """Unhandled cards MADE since ``since`` (default: the last 48 h) scored at least
     ``min_score``, one per cluster, at most ``limit``, best first."""
     since = since or (now or datetime.now(UTC)) - NEW_WINDOW
     conditions = [Analysis.created_at >= since, func.coalesce(Analysis.score, 0) >= min_score]
     if category:
         conditions.append(Analysis.category == category)
-    return _best_per_cluster(session, *conditions, limit=limit)
+    # ✓/📌 on a card takes its near-duplicates out of the inbox too.
+    handled = _handled_ids(session)
+    return _best_per_cluster(session, *conditions, limit=limit,
+                             exclude=handled | set(exclude or ()),
+                             exclude_clusters=_clusters_of(session, handled))
+
+
+def results_ready(session: Session, *, category: str | None = None) -> list[dict[str, Any]]:
+    """Unhandled cards whose asked-for 🔎 check or 🧪 prototype is finished,
+    the latest result first: they head the inbox until the person decides."""
+    asked = session.execute(select(Feedback.video_id, Feedback.kind)
+                            .where(Feedback.kind.in_(("star", "poc")))).all()
+    want = {(vid, "dig" if kind == "star" else "poc") for vid, kind in asked}
+    if not want:
+        return []
+    skip = _hidden_ids(session) | _handled_ids(session)
+    results = session.execute(
+        select(Analysis.video_id, Analysis.kind, Analysis.created_at)
+        .where(Analysis.kind.in_(("dig", "poc")), Analysis.video_id.in_({v for v, _ in want}))
+    ).all()
+    latest: dict[str, datetime] = {}
+    for vid, kind, made in results:
+        if (vid, kind) in want and vid not in skip:
+            made = as_utc(made) or datetime.min.replace(tzinfo=UTC)
+            latest[vid] = max(latest.get(vid, made), made)
+    cards = _cards_for(session, sorted(latest, key=latest.get, reverse=True))
+    return [c for c in cards if not category or c["category"] == category]
 
 
 def best_existing(
@@ -167,8 +226,9 @@ def best_existing(
         else:
             ids.add(item)
     conditions = [Analysis.category == category] if category else []
-    return _best_per_cluster(session, *conditions, limit=limit, exclude=ids,
-                             exclude_clusters=clusters)
+    handled = _handled_ids(session)
+    return _best_per_cluster(session, *conditions, limit=limit, exclude=ids | handled,
+                             exclude_clusters=clusters | _clusters_of(session, handled))
 
 
 def main_feed(
@@ -179,16 +239,41 @@ def main_feed(
     category: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """What the «Лента» screen shows: new findings, and when there are fewer than
-    three of them, the best of what exists so the screen is never empty."""
-    new = new_findings(session, limit=limit, min_score=min_score, category=category, now=now)
+    """What «Входящие» shows: finished checks first, then new cards, and when there
+    are fewer than three of those, the best of what exists so the screen is never
+    empty. Cards the person marked ✓ or 📌 are not here."""
+    ready = results_ready(session, category=category)
+    ready_ids = {c["video_id"] for c in ready}
+    new = new_findings(session, limit=limit, min_score=min_score, category=category, now=now,
+                       exclude=ready_ids)
     best: list[dict[str, Any]] = []
     if len(new) < FILL_BELOW:
-        best = best_existing(session, limit=max(FILL_BELOW, limit - len(new)), exclude=new,
-                             category=category)
+        best = best_existing(session, limit=max(FILL_BELOW, limit - len(new)),
+                             exclude=[*new, *ready_ids], category=category)
     # «Пока слабое»: the best of what exists is still below a useful score.
     top = max((c["score"] or 0 for c in best), default=None)
-    return {"new": new, "best": best, "weak": top is not None and top < WEAK_BELOW}
+    return {"ready": ready, "new": new, "best": best, "weak": top is not None and top < WEAK_BELOW,
+            "counts": counts(session)}
+
+
+def counts(session: Session) -> dict[str, int]:
+    """How many cards wait in «Сделать» and lie in «Архив» (for the tab labels)."""
+    hidden = _hidden_ids(session)
+    rows = session.execute(select(Feedback.video_id, Feedback.kind)
+                           .where(Feedback.kind.in_(("done", "todo")))).all()
+    done = {v for v, k in rows if k == "done"}
+    todo = {v for v, k in rows if k == "todo"} - done - hidden
+    return {"todo": len(todo), "done": len(done)}
+
+
+def todo_list(session: Session, *, category: str | None = None) -> list[dict[str, Any]]:
+    """«Сделать»: cards marked 📌 and not yet ✓ or 👎, the latest 📌 first."""
+    skip = _hidden_ids(session) | set(session.scalars(
+        select(Feedback.video_id).where(Feedback.kind == "done")))
+    ids = [v for v in session.scalars(select(Feedback.video_id).where(Feedback.kind == "todo")
+                                      .order_by(Feedback.ts.desc())) if v not in skip]
+    cards = _cards_for(session, list(dict.fromkeys(ids)))
+    return [c for c in cards if not category or c["category"] == category]
 
 
 def archive(
@@ -197,21 +282,28 @@ def archive(
     category: str | None = None,
     q: str | None = None,
     rejected: bool = False,
+    done: bool = False,
     limit: int = 50,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
-    """All cards, newest video first. ``rejected`` shows what the models filtered out."""
+    """All cards, newest video first (search goes here). ``rejected``: what the
+    models filtered out plus cards marked 👎; ``done``: «Архив», the cards marked ✓,
+    the latest ✓ first."""
     query = select(Analysis, Video).join(Video, Video.video_id == Analysis.video_id)
+    downs = select(Feedback.video_id).where(Feedback.kind == "down")
     if rejected:
-        # Filtered out at triage or distill, and never got a useful card later.
+        # Filtered out at triage or distill and never got a useful card later, or 👎.
         useful_ids = select(Analysis.video_id).where(Analysis.kind == "distill", Analysis.useful.is_(True))
-        query = query.where(
-            Analysis.kind.in_(("triage", "distill")),
-            Analysis.useful.is_(False),
-            Analysis.video_id.not_in(useful_ids),
-        )
+        query = query.where(or_(
+            and_(Analysis.kind.in_(("triage", "distill")), Analysis.useful.is_(False),
+                 Analysis.video_id.not_in(useful_ids)),
+            and_(Analysis.kind == "distill", Analysis.video_id.in_(downs)),
+        ))
     else:
         query = query.where(Analysis.kind == "distill", Analysis.useful.is_(True))
+    if done:
+        query = query.join(Feedback, (Feedback.video_id == Analysis.video_id)
+                           & (Feedback.kind == "done")).where(Analysis.video_id.not_in(downs))
     if category:
         query = query.where(Analysis.category == category)
     if q:
@@ -220,7 +312,8 @@ def archive(
             Analysis.headline.ilike(like), Analysis.json.ilike(like),
             Video.title.ilike(like), Video.description.ilike(like),
         ))
-    query = query.order_by(func.coalesce(Video.posted_at, Video.first_seen_at).desc())
+    newest = func.coalesce(Video.posted_at, Video.first_seen_at).desc()
+    query = query.order_by(Feedback.ts.desc(), newest) if done else query.order_by(newest)
     seen: set[str] = set()
     out: list[dict[str, Any]] = []
     for card, video in session.execute(query.offset(offset).limit(limit * 2)):
@@ -256,15 +349,16 @@ def apply_feedback(sessions: Any, video_id: str, kind: str) -> dict[str, Any]:
         }
         distill = cards.get("distill")
         category = (distill or cards.get("triage") or Analysis()).category
-        if kind in ("up", "down"):
-            # Latest opinion wins: 👍 then 👎 is a 👎.
-            other = "down" if kind == "up" else "up"
+        if kind in EXCLUSIVE:
+            # Latest wins: 👍 then 👎 is a 👎; 📌 then ✓ is ✓.
+            other = EXCLUSIVE[kind]
             prev = session.scalars(
                 select(Feedback).where(Feedback.video_id == video_id, Feedback.kind == other)
             ).first()
             if prev is not None:
                 session.delete(prev)
-                _bump(session, category, "dislikes" if other == "down" else "likes", -1)
+                if other in ("up", "down"):
+                    _bump(session, category, "dislikes" if other == "down" else "likes", -1)
         already = session.scalars(
             select(Feedback).where(Feedback.video_id == video_id, Feedback.kind == kind)
         ).first()

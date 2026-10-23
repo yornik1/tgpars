@@ -259,7 +259,7 @@ class Feedback(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     video_id: Mapped[str] = mapped_column(String(32), index=True)
-    kind: Mapped[str] = mapped_column(String(8))  # up | down | star | poc | trash
+    kind: Mapped[str] = mapped_column(String(8))  # up|down|star|poc|trash|done|todo
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 

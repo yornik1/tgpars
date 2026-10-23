@@ -234,6 +234,23 @@ def test_feed_archive_filters(tmp_path, monkeypatch):
     assert client.get("/api/feed", params={"view": "nope"}).status_code == 422
 
 
+def test_feed_done_and_todo_tabs(tmp_path, monkeypatch):
+    client = _feed_client(tmp_path, monkeypatch)
+    fb = "/api/cards/{}/feedback"
+    assert client.post(fb.format("v0"), json={"kind": "done"}).status_code == 200
+    assert client.post(fb.format("v1"), json={"kind": "todo"}).status_code == 200
+    main = client.get("/api/feed").json()
+    inbox = _ids(main["ready"]) + _ids(main["new"]) + _ids(main["best"])
+    assert "v0" not in inbox and "v1" not in inbox and "v2" in inbox
+    assert main["counts"] == {"todo": 1, "done": 1}
+    assert _ids(client.get("/api/feed", params={"view": "todo"}).json()["cards"]) == ["v1"]
+    assert _ids(client.get("/api/feed", params={"view": "done"}).json()["cards"]) == ["v0"]
+    # ✓ can be taken back: the card returns to the inbox.
+    assert client.delete(fb.format("v0") + "/done").json()["undone"] is True
+    main = client.get("/api/feed").json()
+    assert "v0" in _ids(main["new"]) + _ids(main["best"])
+
+
 def test_card_get(tmp_path, monkeypatch):
     client = _feed_client(tmp_path, monkeypatch)
     assert client.get("/api/cards/v1").json()["headline"] == "h v1"

@@ -83,6 +83,9 @@ h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: v
 .dur { position: absolute; right: 4px; bottom: 4px; background: rgba(0,0,0,.7); color: #fff; font-size: 11px; padding: 0 4px; border-radius: 4px; }
 .fmeta { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 .headline { font-size: 15.5px; font-weight: 600; margin: 6px 0 0; line-height: 1.35; }
+.seg .cnt:not(:empty) { margin-left: 5px; color: var(--muted); font-size: 12px; }
+.result { font-size: 13px; margin: 6px 0 2px; padding: 6px 9px; border-radius: 8px; background: rgba(120,160,255,.08); }
+.result code { font-size: 12px; }
 .why, .todo { font-size: 13px; color: #c9cbd0; margin-bottom: 3px; }
 .why b, .todo b { color: var(--muted); font-weight: 500; }
 .stline { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
@@ -233,7 +236,7 @@ dialog.wide { max-width: 980px; }
   </div>
   <div class="feedtools">
     <div class="seg" id="feed-view">
-      <button data-view="top">Лучшее</button><button data-view="archive">Архив</button><button data-view="rejected">Отсеяно</button>
+      <button data-view="top">Входящие</button><button data-view="todo">📌 Сделать<span class="cnt" id="n-todo"></span></button><button data-view="done">Архив<span class="cnt" id="n-done"></span></button><button data-view="rejected">Отсеяно</button>
     </div>
     <div class="chips" id="cat-chips"></div>
     <span class="sp"></span>
@@ -241,7 +244,8 @@ dialog.wide { max-width: 980px; }
   </div>
   <div id="feed-main">
     <div id="feed-empty" hidden></div>
-    <div id="new-sec"><h2>Новые находки · за 48 ч</h2><div id="feed-new"></div></div>
+    <div id="ready-sec" hidden><h2>Готовы проверки и прототипы</h2><div id="feed-ready"></div></div>
+    <div id="new-sec"><h2>Новые карточки · за 48 ч</h2><div id="feed-new"></div></div>
     <div id="best-sec"><h2>Лучшее из того, что есть</h2>
       <div class="weak" id="weak" hidden>Пока слабое: всё ниже 5/10. Чем больше каналов разобрано, тем лучше подборка.</div>
       <div id="feed-best"></div></div>
@@ -481,7 +485,7 @@ const SKIP = {
   "нет речи": "в видео нет речи",
   "длинное видео без субтитров": "длинное видео без субтитров — распознавать слишком долго",
 };
-const UNDO = ["up", "down", "star"];
+const UNDO = ["up", "down", "star", "done", "todo"];
 const MAIN_CATS = [["", "Все"], ["money", "Заработок"], ["job", "Работа"], ["ai_tools", "AI"], ["learning", "Учёба"]];
 const arr = (x) => Array.isArray(x) ? x : (x ? [x] : []);
 const safeUrl = (u) => { const s = String(u ?? "").trim(); return /^https?:\/\/[^\s"'<>]+$/i.test(s) ? s : null; };
@@ -703,55 +707,81 @@ $("#burn-go").onclick = async () => {
 const fs = { view: "top", category: "", q: "", data: null, cards: [], cats: {}, page: 50, open: new Set() };
 const isArch = () => fs.view !== "top" || !!fs.q;
 
+let feedSeq = 0;
 async function loadFeed(append = false) {
+  // Only the latest request may draw: a slow answer for the tab the person just
+  // left must not land in the new one.
+  const seq = ++feedSeq, arch = isArch();
   const p = new URLSearchParams();
   if (fs.category) p.set("category", fs.category);
-  if (isArch()) {
-    p.set("view", "archive");
+  if (arch) {
+    // Search looks through every card; the tabs are «Сделать», «Архив», «Отсеяно».
+    p.set("view", fs.q ? "archive" : fs.view === "todo" ? "todo" : fs.view === "rejected" ? "archive" : "done");
     if (fs.q) p.set("q", fs.q);
-    if (fs.view === "rejected") p.set("rejected", "1");
+    else if (fs.view === "rejected") p.set("rejected", "1");
     p.set("offset", append ? fs.cards.length : 0);
     p.set("limit", fs.page);
   }
   try {
     const data = await api("/api/feed?" + p);
+    if (seq !== feedSeq) return;
     fs.cats = data.categories || {};
-    if (isArch()) {
-      fs.cards = append ? fs.cards.concat(data.cards) : data.cards;
-      $("#feed-more").hidden = data.cards.length < fs.page;
+    fs.counts = data.counts || fs.counts;
+    if (arch) {
+      const cards = data.cards || [];
+      fs.cards = append ? fs.cards.concat(cards) : cards;
+      $("#feed-more").hidden = fs.view === "todo" || cards.length < fs.page;
     } else fs.data = data;
-  } catch (err) { say("Лента: " + err.message, "error"); }
+  } catch (err) { if (seq === feedSeq) say("Лента: " + err.message, "error"); }
   renderFeed();
 }
-const allCards = () => [...(fs.data?.new || []), ...(fs.data?.best || []), ...fs.cards];
+const allCards = () => [...(fs.data?.ready || []), ...(fs.data?.new || []), ...(fs.data?.best || []), ...fs.cards];
+// Does a card with these marks still belong on the open tab?
+function belongs(c) {
+  const fb = new Set(c.feedback || []);
+  if (fs.q) return true;
+  if (fs.view === "top") return !fb.has("done") && !fb.has("todo") && !fb.has("down") && !fb.has("trash");
+  if (fs.view === "todo") return fb.has("todo") && !fb.has("done") && !fb.has("down");
+  if (fs.view === "done") return fb.has("done") && !fb.has("down");
+  return true;
+}
 
 function renderFeed() {
   const arch = isArch();
   $$("#feed-view button").forEach((b) => b.classList.toggle("active", b.dataset.view === fs.view));
+  $("#n-todo").textContent = fs.counts?.todo || "";
+  $("#n-done").textContent = fs.counts?.done || "";
   const cats = arch ? [["", "Все"], ...Object.entries(fs.cats)] : MAIN_CATS;
   $("#cat-chips").innerHTML = cats.map(([k, label]) =>
     `<button class="chip ${fs.category === k ? "active" : ""}" data-cat="${esc(k)}">${esc(label)}</button>`).join("");
   $("#feed-main").hidden = arch;
   $("#feed-arch").hidden = !arch;
   if (arch) {
-    $("#arch-title").textContent = fs.q ? `Поиск по всей истории: «${fs.q}»` : fs.view === "rejected" ? "Отсеяно моделью" : "Архив — все карточки, новые сверху";
-    $("#feed-list").innerHTML = fs.cards.length ? fs.cards.map(cardHtml).join("") : '<div class="empty">Ничего не найдено.</div>';
+    $("#arch-title").textContent = fs.q ? `Поиск по всем карточкам: «${fs.q}»`
+      : { todo: "📌 Сделать — карточки, которые вы отложили, чтобы сделать", done: "Архив — готовое (✓), последнее сверху", rejected: "Отсеяно — моделью и вами (👎)" }[fs.view] || "";
+    const emptyText = { todo: "Пусто. Нажмите «📌 Сделать» на карточке во «Входящих», чтобы отложить её сюда.",
+      done: "Пусто. Нажмите «✓ Готово» на карточке, с которой разобрались, — она переедет сюда." }[fs.view] || "Ничего не найдено.";
+    $("#feed-list").innerHTML = fs.cards.length ? fs.cards.map(cardHtml).join("") : `<div class="empty">${esc(emptyText)}</div>`;
     return;
   }
-  const d = fs.data || { new: [], best: [], weak: false };
-  const nothing = !d.new.length && !d.best.length;
+  const d = fs.data || { ready: [], new: [], best: [], weak: false };
+  const ready = d.ready || [];
+  const nothing = !ready.length && !d.new.length && !d.best.length;
   $("#feed-empty").hidden = !nothing;
+  $("#ready-sec").hidden = !ready.length;
+  $("#feed-ready").innerHTML = ready.map(cardHtml).join("");
   $("#new-sec").hidden = nothing;
   $("#best-sec").hidden = !d.best.length;
   if (nothing) {
     $("#feed-empty").innerHTML = fs.category
-      ? '<div class="empty">В этой категории карточек пока нет.</div>'
+      ? '<div class="empty">Во входящих этой категории пусто.</div>'
+      : (fs.counts?.done || fs.counts?.todo) ? '<div class="empty">Входящие разобраны 🎉 Новые карточки появятся, когда каналы выложат видео.</div>'
       : `<div class="empty">Карточек пока нет.<br>Первые находки появятся через несколько минут после разбора видео ваших каналов.<br><br>
          <button class="btn" data-go="channels">Каналы →</button></div>`;
     return;
   }
   $("#feed-new").innerHTML = d.new.length ? d.new.map(cardHtml).join("")
-    : '<div class="note">За 48 ч новых сильных находок нет — ниже лучшее из уже разобранного.</div>';
+    : '<div class="note">За 48 ч новых карточек нет — ниже лучшее из того, что вы ещё не разобрали.</div>';
   $("#weak").hidden = !d.weak;
   $("#feed-best").innerHTML = d.best.map(cardHtml).join("");
 }
@@ -819,8 +849,12 @@ function cardHtml(c) {
   const isOpen = fs.open.has(c.video_id);
   const btn = (kind, label, title, extra = "") =>
     `<button class="btn small ${fb.has(kind) ? "on" : ""} ${extra}" data-fb="${kind}" title="${esc(title)}">${label}</button>`;
-  const dugLabel = c.dig ? "🔎 Проверено" : "🔎 Проверить в вебе";
+  const dugLabel = c.dig ? "🔎 Проверено" : "🔎 Проверить";
   const pocLabel = c.poc ? "🧪 Прототип готов" : "🧪 Прототип";
+  const risk = { low: "низкий", medium: "средний", high: "высокий" }[c.dig?.scam_risk];
+  const pocWhere = c.poc && (c.poc.path || c.poc.dir || c.poc.folder);
+  const results = (c.dig ? `<div class="result">🔎 <b>Проверено:</b> ${esc(c.dig.verdict || "готово")}${risk ? ` · риск обмана: ${esc(risk)}` : ""}${(c.dig.poc_worth && !c.poc) ? " · стоит прототипа" : ""}</div>` : "")
+    + (c.poc ? `<div class="result">🧪 <b>Прототип:</b> ${esc(c.poc.summary || "готов")}${pocWhere ? ` · <code>${esc(pocWhere)}</code>` : ""}</div>` : "");
   return `<article class="panel fcard ${esc(c.platform)}" data-id="${esc(c.video_id)}">
     ${open ? `<a class="fthumb" href="${esc(open)}" target="_blank" rel="noopener noreferrer">` : '<div class="fthumb">'}
       ${c.thumb ? `<img loading="lazy" src="${esc(c.thumb)}" alt="">` : ""}
@@ -830,7 +864,7 @@ function cardHtml(c) {
         <span class="score ${scoreCls(sc)}" title="польза для вас по оценке модели">${esc(score10(sc))}</span>
         ${c.category ? `<span>${esc(c.category_label || c.category)}</span>` : ""}
         <button class="lnk" data-chan="${esc(c.platform)}:${esc(c.username)}" title="Все видео канала">@${esc(c.username)}</button>
-        <span>${esc(date(c.date))}</span>
+        <span title="дата видео">видео ${esc(date(c.date))}</span>
         ${c.useful === false ? '<span class="sbadge error">отсеяно</span>' : ""}
       </div>
       <h3 class="headline">${esc(headline)}</h3>
@@ -838,15 +872,17 @@ function cardHtml(c) {
     <div class="fbody">
       ${why ? `<div class="why"><b>Зачем вам:</b> ${esc(why)}</div>` : ""}
       ${firstAction ? `<div class="todo"><b>Сделать:</b> ${esc(firstAction)}</div>` : ""}
+      ${results}
       ${stages ? `<div class="stline">${stages}</div>` : ""}
       <div class="fbtns">
-        ${btn("up", "👍 Полезно", "Полезно — больше такого")}
-        ${btn("down", "👎 Не то", "Не то — меньше такого")}
+        ${btn("done", "✓ Готово", fb.has("done") ? "Вернуть во «Входящие»" : "Разобрался — убрать в «Архив»", "primary")}
+        ${btn("up", "👍", "Полезно — больше такого (карточка остаётся)")}
+        ${btn("down", "👎", "Не то — меньше такого, карточка уходит в «Отсеяно»")}
+        ${btn("todo", "📌 Сделать", fb.has("todo") ? "Вернуть во «Входящие»" : "Отложить в список «Сделать»")}
         ${btn("star", dugLabel, "Проверить в вебе: правда ли это, что пишут люди, нет ли обмана")}
         ${btn("poc", pocLabel, "Собрать маленький рабочий прототип по идее", c.dig?.poc_worth ? "hot" : "")}
-        ${open ? `<a class="btn small" href="${esc(open)}" target="_blank" rel="noopener noreferrer" title="Открыть видео">▶ Смотреть</a>` : ""}
-        <button class="btn small" data-act="text" title="Текст видео">📝 Текст</button>
-        <button class="btn small danger" data-fb="trash" title="Убрать видео из ленты и из всех очередей">🗑 Убрать</button>
+        ${open ? `<a class="btn small" href="${esc(open)}" target="_blank" rel="noopener noreferrer" title="Смотреть видео">▶</a>` : ""}
+        <button class="btn small" data-act="text" title="Текст видео">📝</button>
         <span class="sp"></span>
         <button class="btn small ghost" data-act="more">${isOpen ? "Свернуть ▴" : "Подробнее ▾"}</button>
       </div>
@@ -866,9 +902,11 @@ function cardHtml(c) {
 }
 
 function feedbackText(kind, undone, res) {
-  if (undone) return "Отметка снята";
+  if (undone) return kind === "done" || kind === "todo" ? "Вернул во «Входящие»" : "Отметка снята";
   const queued = (res.enqueued || []).map((s) => STAGE[s] || s);
   const tail = queued.length ? ` · ${queued.join(", ")} — ${workerNote()}` : "";
+  if (kind === "done") return "✓ В архиве";
+  if (kind === "todo") return "📌 В списке «Сделать»";
   if (kind === "up") return "👍 Учтено: такого будет больше" + tail;
   if (kind === "down") return "👎 Учтено: такого будет меньше";
   if (kind === "star") return "🔎 Проверю в вебе" + (tail || " — уже проверено или скоро");
@@ -899,6 +937,7 @@ async function onCardClick(e) {
   const id = card.dataset.id, kind = b.dataset.fb;
   const c = allCards().find((x) => x.video_id === id);
   if (!c) return;
+  const prevFb = [...(c.feedback || [])];
   if (kind === "trash" && !arm(b, "Точно убрать?")) return;
   const undo = UNDO.includes(kind) && (c.feedback || []).includes(kind);
   b.disabled = true;
@@ -907,12 +946,18 @@ async function onCardClick(e) {
     const res = undo ? await api(`${path}/${kind}`, { method: "DELETE" })
       : await api(path, { method: "POST", body: JSON.stringify({ kind }) });
     say(feedbackText(kind, undo, res));
-    const gone = !undo && (kind === "trash" || (kind === "down" && !isArch()));
+    const fresh = res.card ? { ...c, ...res.card } : null;
     const drop = (list) => list.filter((x) => x.video_id !== id);
-    if (gone || !res.card) {
+    if (!fresh || !belongs(fresh)) {
       fs.cards = drop(fs.cards);
-      if (fs.data) { fs.data.new = drop(fs.data.new); fs.data.best = drop(fs.data.best); }
+      if (fs.data) { fs.data.ready = drop(fs.data.ready || []); fs.data.new = drop(fs.data.new); fs.data.best = drop(fs.data.best); }
     } else allCards().filter((x) => x.video_id === id).forEach((x) => Object.assign(x, res.card, { similar: x.similar }));
+    if (kind === "done" || kind === "todo") {
+      fs.counts = fs.counts || { todo: 0, done: 0 };
+      fs.counts[kind] = Math.max(0, (fs.counts[kind] || 0) + (undo ? -1 : 1));
+      if (!undo && kind === "done" && prevFb.includes("todo")) fs.counts.todo = Math.max(0, fs.counts.todo - 1);
+      if (!undo && kind === "todo" && prevFb.includes("done")) fs.counts.done = Math.max(0, fs.counts.done - 1);
+    }
     renderFeed();
     loadOverview();
   } catch (err) { fail(err); b.disabled = false; }
@@ -1131,7 +1176,7 @@ $("#chdetail").onclick = async (e) => {
       return refreshVideos();
     }
     if (act === "card") {
-      fs.view = "archive"; fs.q = (v.card.headline || "").slice(0, 40); $("#feed-q").value = fs.q;
+      fs.view = "done"; fs.q = (v.card.headline || "").slice(0, 40); $("#feed-q").value = fs.q;
       return show("feed");
     }
   } catch (err) { fail(err); }
