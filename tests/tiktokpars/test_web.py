@@ -576,7 +576,7 @@ def test_card_text_is_data_and_page_escapes_it(tmp_path, monkeypatch):
 
     html = INDEX_HTML.read_text(encoding="utf-8")
     for used in ("esc(headline)", "esc(t)", "esc(dig.verdict)", "esc(c.username)", "esc(i.error)",
-                 "esc(d.novelty)", "esc(w.label)"):
+                 "esc(d.novelty)", "esc(r.username)"):
         assert used in html, used
     assert "safeUrl" in html and "/^https?:" in html  # links only http(s)
     # The feed / queues / usage renderers never interpolate a model or user field raw.
@@ -625,12 +625,14 @@ def test_index_structure(tmp_path, monkeypatch):
 
     html = _client(tmp_path, monkeypatch).get("/").text
     nav = html[html.index('<nav class="tabs" id="tabs">'):html.index("</nav>")]
-    assert re.findall(r'data-tab="(\w+)"', nav) == ["feed", "sources"]
-    assert ">Лента<" in nav and ">Источники<" in nav
-    assert "Очереди" not in nav and "Расход" not in nav
-    assert 'id="more-btn"' in html and "⚙" in html  # «⚙ Подробнее» in the header
-    for part in ("Новые находки", "Лучшее из того, что есть", "Что мне интересно",
-                 "Добавить канал", "Разобрать ещё", "Потратить остаток", "Видео канала"):
+    assert re.findall(r'data-tab="(\w+)"', nav) == ["feed", "channels", "queues", "stats", "settings"]
+    for label in (">Лента<", ">Каналы<", ">Очереди<", ">Статистика<", "⚙ Настройки<"):
+        assert label in nav, label
+    for tab in ("feed", "channels", "queues", "stats", "settings"):
+        assert f'id="tab-{tab}"' in html, tab
+    for part in ("Новые находки", "Лучшее из того, что есть", "Что мне интересно", "Добавить канал",
+                 "Разобрать ещё 30", "Потратить остаток", "Текст по ссылке", "/api/queues/remove-videos",
+                 "/api/queues/enqueue", "Не в ленте"):
         assert part in html, part
     assert "alert(" not in html and "confirm(" not in html  # in-page dialogs only
 
@@ -777,3 +779,64 @@ def test_page_asks_before_queue_all_and_burn_progress_has_no_shrinking_total(tmp
     assert handler.index("ask(") < handler.index("/api/watched/queue-all")
     burn_line = html[html.index("if (b.active) {"):html.index("} else {", html.index("if (b.active) {"))]
     assert "в очереди" in burn_line and "total" not in burn_line
+
+
+# --- UI v3: 5 tabs ------------------------------------------------------------------
+
+
+def test_videos_carry_pipeline_stages_and_card(tmp_path, monkeypatch):
+    from tiktokpars.distill import queue
+
+    client = _feed_client(tmp_path, monkeypatch, n=1)
+    store = client.app.state.store
+    with store.sessions() as s:
+        _seed_video(s, "w")
+        _seed_card(s, "w", 2, useful=False, kind="triage")
+        _seed_video(s, "plain")
+        s.commit()
+    queue.enqueue(store.sessions, "w", "transcribe")
+    rows = {r["video_id"]: r for r in client.get("/api/videos?platform=tiktok&username=demo").json()}
+    assert rows["v0"]["card"]["kind"] == "distill" and rows["v0"]["card"]["score"] == 5
+    assert rows["w"]["card"] == {"kind": "triage", "useful": False, "score": 2, "headline": "h w"}
+    assert rows["w"]["pipeline"]["transcribe"]["status"] == "queued"
+    assert rows["plain"]["pipeline"] == {} and rows["plain"]["card"] is None
+
+
+def test_queue_remove_videos_in_one_request(tmp_path, monkeypatch):
+    from tiktokpars.distill import queue
+
+    client = _feed_client(tmp_path, monkeypatch, n=3)
+    sessions = client.app.state.store.sessions
+    for vid in ("v0", "v1"):
+        queue.enqueue(sessions, vid, "transcribe")
+        queue.enqueue(sessions, vid, "dig")
+    res = client.post("/api/queues/remove-videos", json={"ids": ["v0", "v1", "v0", "v2"]}).json()
+    assert res == {"videos": 2, "removed": 4}
+    assert _stage(client, "v0", "dig") == "removed" and _stage(client, "v1", "transcribe") == "removed"
+
+
+def test_watched_add_of_an_already_listed_channel_does_not_list_again(tmp_path, monkeypatch):
+    calls = []
+    client = _client(tmp_path, monkeypatch)
+    _fake_channel(monkeypatch, 40, calls)
+    from tiktokpars import service as svc
+    from tiktokpars.targets import Channel
+
+    svc.collect_channel(client.app.state.store, Channel("tiktok", "old"), limit=35)  # parser listing
+    calls.clear()
+    res = client.post("/api/watched", json={"channel": "@old", "backlog_n": 30}).json()
+    assert res["added"] and "job" not in res and res["queued"] == 30 and res["listed"] == 35
+    assert calls == []  # no TikTok listing
+    row = client.get("/api/watched").json()[0]
+    assert row["last_discover_at"] and row["waiting"] == 30
+    # Not enough listed: the usual background listing.
+    res = client.post("/api/watched", json={"channel": "@new", "backlog_n": 5}).json()
+    assert _wait(client, res["job"]["id"])["status"] == "done" and calls == [5]
+
+
+def test_enqueue_chosen_videos(tmp_path, monkeypatch):
+    client = _feed_client(tmp_path, monkeypatch, n=2)
+    assert client.post("/api/queues/enqueue", json={"ids": ["v0", "v1", "v0"]}).json() == {"queued": 2}
+    assert _stage(client, "v0", "transcribe") == "queued"
+    assert client.post("/api/queues/enqueue", json={"ids": ["v0"]}).json() == {"queued": 0}
+    assert client.post("/api/queues/enqueue", json={"ids": ["nope"]}).status_code == 404

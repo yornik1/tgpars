@@ -462,7 +462,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/videos")
     def videos(platform: str | None = None, username: str | None = None) -> list[dict[str, Any]]:
-        return [video_json(v, settings) for v in list_videos(store, platform, username)]
+        """Videos of a channel, each with its pipeline stages and card (for «Каналы»)."""
+        rows = [video_json(v, settings) for v in list_videos(store, platform, username)]
+        ids = [r["video_id"] for r in rows]
+        if not ids:
+            return rows
+        stages: dict[str, dict[str, Any]] = {}
+        cards: dict[str, dict[str, Any]] = {}
+        with sessions() as session:
+            for item in session.scalars(select(PipelineItem).where(PipelineItem.video_id.in_(ids))):
+                stages.setdefault(item.video_id, {})[item.stage] = {
+                    "id": item.id, "status": item.status, "error": item.error}
+            for a in session.scalars(select(Analysis).where(
+                    Analysis.video_id.in_(ids), Analysis.kind.in_(("triage", "distill")))):
+                # The distill card wins over the triage verdict.
+                if a.kind == "distill" or a.video_id not in cards:
+                    cards[a.video_id] = {"kind": a.kind, "useful": a.useful, "score": a.score,
+                                         "headline": a.headline}
+        for r in rows:
+            r["pipeline"] = stages.get(r["video_id"], {})
+            r["card"] = cards.get(r["video_id"])
+        return rows
 
     @app.post("/api/collect")
     def collect(body: CollectBody) -> dict[str, Any]:
@@ -663,7 +683,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, f"unknown stage {stage!r}")
         if status and status not in queue.STATUSES:
             raise HTTPException(400, f"unknown status {status!r}")
-        items = queue.list_items(sessions, stage or None, status or None, max(1, min(limit, 1000)))
+        items = queue.list_items(sessions, stage or None, status or None, max(1, min(limit, 5000)))
         vids = {i.video_id for i in items}
         with sessions() as session:
             videos = {v.video_id: v for v in session.scalars(select(Video).where(Video.video_id.in_(vids)))}
@@ -682,6 +702,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         item = require_item(item_id)
         return {"ok": True, "video_id": item.video_id,
                 "removed": queue.remove_video(sessions, item.video_id)}
+
+    @app.post("/api/queues/remove-videos")
+    def queue_remove_videos(body: IdsBody) -> dict[str, Any]:
+        """🗑 for several videos at once: every stage of each -> removed."""
+        ids = list(dict.fromkeys(body.ids))[:5000]
+        removed = {vid: queue.remove_video(sessions, vid) for vid in ids}
+        return {"videos": sum(1 for n in removed.values() if n), "removed": sum(removed.values())}
+
+    @app.post("/api/queues/enqueue")
+    def queue_enqueue(body: IdsBody) -> dict[str, Any]:
+        """«Разобрать» chosen videos (any channel, also not in the feed): ahead of the backlog."""
+        ids = list(dict.fromkeys(body.ids))[:500]
+        with sessions() as session:
+            known = set(session.scalars(select(Video.video_id).where(Video.video_id.in_(ids))))
+        missing = [v for v in ids if v not in known]
+        if missing:
+            raise HTTPException(404, f"unknown videos: {', '.join(missing[:5])}")
+        return {"queued": sum(queue.enqueue(sessions, vid, "transcribe") for vid in ids)}
 
     @app.post("/api/queues/{item_id}/restore")
     def queue_restore(item_id: int) -> dict[str, Any]:
@@ -783,7 +821,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         out = {"platform": channel.platform, "username": channel.handle,
                "label": channel.label, "added": existing is None}
         if existing is None:
-            out["job"] = first_listing(wc_id, channel, n).public()
+            with sessions() as session:
+                listed = session.scalar(select(func.count()).select_from(Video).where(
+                    Video.platform == channel.platform, Video.username == channel.handle)) or 0
+            if n and listed >= n:
+                # A channel the parser already listed deep enough: no new TikTok listing
+                # (each one risks a ban), just queue its latest n videos.
+                set_last_discover(wc_id, datetime.now(UTC))
+                out["queued"] = pipeline.queue_more(store, wc_id, n)
+                out["listed"] = listed
+            else:
+                out["job"] = first_listing(wc_id, channel, n).public()
         return out
 
     @app.post("/api/watched/{wc_id}/more")
