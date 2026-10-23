@@ -1,0 +1,30 @@
+[Unit]
+Description=tiktokpars pipeline (transcribe -> triage -> distill -> dig -> poc)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/tiktokpars
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/home/ubuntu/.local/bin:/home/ubuntu/tiktokpars/.venv/bin:/usr/local/bin:/usr/bin:/bin
+# whisper.sh: the q5_0 copy of ggml-large-v3 (made with whisper-quantize from the
+# Mac's file), whisper.cpp built in ~/whisper.cpp; never download a model here.
+Environment=WHISPER_MODEL=/home/ubuntu/.cache/whisper-models/ggml-large-v3-q5_0.bin
+Environment=WHISPER_VAD_MODEL=/home/ubuntu/.cache/whisper-models/ggml-silero-v6.2.0.bin
+Environment=WHISPER_CLI=/home/ubuntu/whisper.cpp/build/bin/whisper-cli
+Environment=WHISPER_AUTO_DOWNLOAD=0
+ExecStart=/home/ubuntu/tiktokpars/.venv/bin/tiktokpars-pipeline daemon
+Restart=always
+RestartSec=30
+# The Telegram collector on the same box comes first: whisper gets the CPU and
+# RAM that is left, and the box swaps instead of killing the collector.
+Nice=10
+CPUWeight=50
+MemoryHigh=2500M
+StandardOutput=append:/home/ubuntu/tiktokpars/data/logs/pipeline.log
+StandardError=append:/home/ubuntu/tiktokpars/data/logs/pipeline.log
+
+[Install]
+WantedBy=multi-user.target

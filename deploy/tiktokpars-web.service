@@ -1,0 +1,18 @@
+[Unit]
+Description=tiktokpars web UI (127.0.0.1:8765, open through an SSH tunnel)
+After=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/tiktokpars
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/home/ubuntu/.local/bin:/home/ubuntu/tiktokpars/.venv/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/ubuntu/tiktokpars/.venv/bin/tiktokpars-web --host 127.0.0.1 --port 8765
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/ubuntu/tiktokpars/data/logs/web.log
+StandardError=append:/home/ubuntu/tiktokpars/data/logs/web.log
+
+[Install]
+WantedBy=multi-user.target
