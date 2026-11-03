@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- tiktokpars web UI on http://127.0.0.1:8765, started at login and kept alive.
+     Install: cp deploy/com.tiktokpars.web.plist ~/Library/LaunchAgents/ &&
+              launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tiktokpars.web.plist
+     Paths are absolute and machine-specific. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.tiktokpars.web</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/mich/PycharmProjects/tgpars/.venv/bin/tiktokpars-web</string>
+        <string>--host</string>
+        <string>127.0.0.1</string>
+        <string>--port</string>
+        <string>8765</string>
+    </array>
+
+    <!-- .env and data/ resolve relative to the repo. -->
+    <key>WorkingDirectory</key>
+    <string>/Users/mich/PycharmProjects/tgpars</string>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+
+    <!-- launchd's PATH lacks /opt/homebrew/bin (claude, ffmpeg, whisper-cli). -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>TT_CLAUDE_BIN</key>
+        <string>/opt/homebrew/bin/claude</string>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>/Users/mich/PycharmProjects/tgpars/data/logs/web.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/mich/PycharmProjects/tgpars/data/logs/web.log</string>
+</dict>
+</plist>
