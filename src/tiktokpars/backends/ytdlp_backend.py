@@ -98,6 +98,23 @@ def slim(info: dict[str, Any]) -> dict[str, Any]:
 LISTING_ATTEMPTS = 3
 RETRY_DELAY_S = 4.0
 
+# YouTube's "Sign in to confirm you're not a bot" is a block on the IP, not on the
+# request: a newer yt-dlp or another player client does not help. In practice the
+# IP is a VPN or cloud server (e.g. a WireGuard tunnel to Oracle Cloud).
+YOUTUBE_BOT_HINT = (
+    "YouTube blocks this IP as a bot (usually a VPN or a cloud/datacenter IP). "
+    "Run it with the VPN off, or set TT_PROXY to a home/residential proxy. "
+    "TT_COOKIES_FILE / TT_COOKIES_FROM_BROWSER also work, but tie the requests to a Google account."
+)
+
+
+def readable_error(exc: BaseException) -> str:
+    """One line for a failed call, with the cause spelled out when it is a known block."""
+    text = f"{type(exc).__name__}: {exc}"
+    if "not a bot" in str(exc):
+        return f"{YOUTUBE_BOT_HINT} [{text}]"
+    return text
+
 
 class ListingError(RuntimeError):
     """A channel listing came back empty; the message says why, in plain words."""
@@ -113,7 +130,7 @@ def listing_error(channel: Channel, detail: str | None) -> str:
             "If the account really is private, it cannot be read."
         )
     elif "not a bot" in detail:
-        hint = "YouTube asks to sign in (bot check on this IP): set TT_COOKIES_FILE or TT_PROXY."
+        hint = YOUTUBE_BOT_HINT
     elif "does not exist" in detail or "404" in detail or "Unable to find" in detail:
         hint = "The channel was not found: check the name."
     else:

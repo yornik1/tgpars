@@ -111,6 +111,11 @@ whisper на каждое); у YouTube почти всегда есть авто
 - yt-dlp: `.venv/bin/pip install -U "yt-dlp[default,curl-cffi]"` — TikTok/YouTube часто
   меняют сайт, yt-dlp чинят быстро. Дальше — cookies (`TT_COOKIES_FILE` или
   `TT_COOKIES_FROM_BROWSER=chrome`, macOS спросит доступ к Keychain).
+- YouTube: «Sign in to confirm you're not a bot» — это блок по IP, обновление yt-dlp и
+  смена player_client не помогают. Причина обычно VPN или облачный IP (на 2026-11-04 —
+  WireGuard `oracl-wg`, выход через Oracle Cloud в Цюрихе). Лечится запуском без VPN
+  или `TT_PROXY` с домашним IP. Cookies тоже работают, но привязывают запросы к
+  Google-аккаунту; Michael решил cookies YouTube не давать (2026-11-04).
 
 ## Лента полезного: конвейер
 

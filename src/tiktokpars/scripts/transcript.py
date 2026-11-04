@@ -18,6 +18,7 @@ import json
 import logging
 import sys
 
+from ..backends.ytdlp_backend import readable_error
 from ..config import load_settings
 from ..service import Store, download, transcribe
 
@@ -49,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         except Exception as exc:  # noqa: BLE001 - report per URL, keep going
             failures += 1
-            print(json.dumps({"input": value, "error": f"{type(exc).__name__}: {exc}"},
+            print(json.dumps({"input": value, "error": readable_error(exc)},
                              ensure_ascii=False))
             continue
         if args.text:

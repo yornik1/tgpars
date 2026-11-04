@@ -29,6 +29,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from .. import service
+from ..backends.ytdlp_backend import readable_error
 from ..config import Settings, load_settings
 from ..db.models import (
     Account,
@@ -126,7 +127,7 @@ class Jobs:
                 job.status = "error"
             except Exception as exc:
                 log.exception("job %s failed", job.label)
-                job.error = f"{type(exc).__name__}: {exc}"
+                job.error = readable_error(exc)
                 job.status = "error"
             finally:
                 job.finished = time.time()

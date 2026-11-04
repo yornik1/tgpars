@@ -73,3 +73,23 @@ def test_known_sec_uid_is_tried_first_then_profile_page(fake, tmp_path):
     assert fake.urls[0] == "tiktokuser:MS4wSEC"
     assert fake.urls[n] == "https://www.tiktok.com/@somecreator"
     assert [v.video_id for v in videos] == ["1"]
+
+
+YT_BOT = ("[youtube] sFnAHC9lLaw: Sign in to confirm you’re not a bot. Use --cookies-from-browser "
+          "or --cookies for the authentication.")
+
+
+def test_youtube_bot_check_names_the_ip_cause():
+    msg = ytdlp_backend.readable_error(yt_dlp.utils.DownloadError("ERROR: " + YT_BOT))
+    assert msg.startswith(ytdlp_backend.YOUTUBE_BOT_HINT)
+    assert "VPN" in msg and "TT_PROXY" in msg
+    assert "DownloadError" in msg and "not a bot" in msg  # the original error is kept
+
+
+def test_other_errors_pass_through_unchanged():
+    assert ytdlp_backend.readable_error(ValueError("boom")) == "ValueError: boom"
+
+
+def test_youtube_listing_bot_check_uses_the_same_hint():
+    msg = ytdlp_backend.listing_error(Channel("youtube", "somechannel"), YT_BOT)
+    assert ytdlp_backend.YOUTUBE_BOT_HINT in msg and "not a bot" in msg
