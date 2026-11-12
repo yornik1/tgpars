@@ -1,0 +1,16 @@
+# Roles map to an ordered list of "provider:model"; the first one under its daily limit is used,
+# the rest are the fallback order.
+[roles]
+reader = ["claude_cli:haiku"]
+judge = ["claude_cli:sonnet"]
+writer = ["claude_cli:sonnet"]
+
+# Calls per calendar day (UTC), counted from the llm_calls table.
+[limits.per_day]
+"claude_cli:haiku" = 300
+"claude_cli:sonnet" = 60
+
+# An OpenAI-compatible endpoint, used by providers named "openai_http:<model>".
+# [providers.openai_http]
+# base_url = "https://api.openai.com/v1"
+# api_key_env = "OPENAI_API_KEY"

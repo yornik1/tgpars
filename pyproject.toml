@@ -53,6 +53,7 @@ tiktokpars-web = "tiktokpars.web.app:main"
 tiktokpars-search = "tiktokpars.scripts.research:search_main"
 tiktokpars-research = "tiktokpars.scripts.research:research_main"
 tiktokpars-pipeline = "tiktokpars.scripts.pipeline:main"
+claimcheck = "claimcheck.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -63,6 +64,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 tiktokpars = ["web/*.html"]
+claimcheck = ["config.toml"]
 
 [tool.ruff]
 line-length = 100
