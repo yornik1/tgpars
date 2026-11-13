@@ -68,6 +68,7 @@ class Adapter(Protocol):
         tools: tuple[str, ...] = (),
         max_turns: int | None = None,
         timeout: float,
+        effort: str | None = None,
     ) -> RawResult: ...
 
 
@@ -94,11 +95,14 @@ class ClaudeCliAdapter:
         tools: tuple[str, ...] = (),
         max_turns: int | None = None,
         timeout: float,
+        effort: str | None = None,
     ) -> RawResult:
         argv = build_argv(
             "distill", model, system, tools=tools, max_turns=max_turns,
             claude_bin=self.claude_bin,
         )
+        if effort:  # the CLI always thinks; a low effort cuts the hidden thinking tokens
+            argv += ["--effort", effort]
         with tempfile.TemporaryDirectory(prefix="claimcheck-llm-") as cwd:
             res = _invoke(argv, prompt, cwd=cwd, timeout=timeout)
         return RawResult(
@@ -127,6 +131,7 @@ class OpenAIHttpAdapter:
         tools: tuple[str, ...] = (),
         max_turns: int | None = None,
         timeout: float,
+        effort: str | None = None,
     ) -> RawResult:
         import httpx
 
@@ -208,12 +213,13 @@ def calls_today(sessions: sessionmaker, provider: str, model: str) -> int:
 def _call(
     sessions: sessionmaker, adapter: Adapter, role: str, provider: str, model: str,
     job_id: int | None, system: str, prompt: str, tools: tuple[str, ...],
-    max_turns: int | None, timeout: float,
+    max_turns: int | None, timeout: float, effort: str | None = None,
 ) -> RawResult:
     """One adapter call plus its llm_calls row."""
     try:
+        extra = {"effort": effort} if effort else {}
         raw = adapter.complete(model, system, prompt, tools=tools, max_turns=max_turns,
-                               timeout=timeout)
+                               timeout=timeout, **extra)
     except Exception as exc:  # noqa: BLE001 - adapter bug or misuse: report it, never crash the worker
         raw = RawResult(ok=False, error=f"{type(exc).__name__}: {exc}")
     with sessions() as session:
@@ -248,6 +254,7 @@ def run(
     tools: tuple[str, ...] = (),
     max_turns: int | None = None,
     timeout: float = 300,
+    effort: str | None = None,
     adapters: dict[str, Adapter] | None = None,
     config: dict[str, Any] | None = None,
 ) -> LLMResult:
@@ -273,7 +280,7 @@ def run(
         attempt_prompt = prompt
         for attempt in range(2):
             raw = _call(sessions, adapter, role, provider, model, job_id, system,
-                        attempt_prompt, tools, max_turns, timeout)
+                        attempt_prompt, tools, max_turns, timeout, effort)
             result.text = raw.text
             result.tokens_in += raw.tokens_in
             result.tokens_out += raw.tokens_out

@@ -160,7 +160,7 @@ class FakeAdapter:
         self.ok, self.system_error = ok, system_error
         self.calls: list[dict] = []
 
-    def complete(self, model, system, prompt, *, tools=(), max_turns=None, timeout):
+    def complete(self, model, system, prompt, *, tools=(), max_turns=None, timeout, effort=None):
         self.calls.append({"model": model, "prompt": prompt, "tools": tools})
         text = self.payload if isinstance(self.payload, str) else json.dumps(self.payload)
         return llm.RawResult(ok=self.ok, text=text, tokens_in=10, tokens_out=5,
