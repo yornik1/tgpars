@@ -16,8 +16,8 @@ from sqlalchemy.orm import sessionmaker
 
 from tiktokpars.media import Cue
 
-from . import llm
-from .models import TYPES, Claim, Evidence, Video
+from . import jobs, llm
+from .models import ORIGINS, TYPES, Claim, Evidence, Video
 from .sources import ensure_transcript
 
 log = logging.getLogger("claimcheck.extract")
@@ -27,42 +27,45 @@ CHUNK_SECONDS = 600
 MIN_QUOTE_WORDS = 6
 MAX_QUOTE_WORDS = 60
 DEDUP_RATIO = 0.85
+MAX_NEWS_PER_CHUNK = 3
 
 SYSTEM_PROMPT = """\
-Ты выделяешь «тейки» (утверждения) автора из куска расшифровки видео. Расшифровка получена \
-автоматически из субтитров, в ней бывают ошибки распознавания и нет разметки по говорящим. \
-Видео на русском языке.
+Ты выделяешь «тейки» автора из куска расшифровки видео. Расшифровка получена автоматически \
+из субтитров: в ней бывают ошибки распознавания и нет разметки по говорящим. Видео на русском.
 
-Выдели только то, что говорящий утверждает САМ от своего лица. НЕ выделяй: пересказ того, что \
-думают или говорят другие («все считают», «аналитики говорят», «в чате пишут»), вопросы, шутки, \
-чтение сообщений из чата, рекламу и приветствия.
+Ведущий часто просто зачитывает новости. Это НЕ его тейки. Тейк — его собственное мнение, \
+прогноз, совет или оценка. Для каждого пункта определи "origin":
+- "own": то, что он сам утверждает, предсказывает, советует; или его позиция по новости. \
+Если это позиция по новости, в "news_context" одним предложением назови новость, на которую \
+он реагирует, а в "text" запиши ЕГО позицию («Взлом биржи X, по его мнению, приведёт к …»), \
+не саму новость.
+- "news": он зачитывает или пересказывает новость, отчёт, статистику, чужие слова, сообщение \
+из чата. Бери такие пункты только если он потом на них реагирует, не больше 3 на кусок. Они \
+нужны для контекста и не проверяются.
+Не выделяй вопросы, шутки, рекламу, приветствия.
 
-Для каждого утверждения верни объект:
-- "t": таймкод строки, в которой утверждение начинается, в формате из расшифровки (например "1:19:49" или "12:05").
-- "quote": дословная цитата из расшифровки, скопированная посимвольно (слово в слово, без \
-правок и без таймкодов), 8–40 слов, один непрерывный фрагмент.
-- "text": утверждение, переписанное одним самостоятельным предложением, понятным без видео. \
-Раскрой местоимения и отсылки («он», «это», «там», «тогда»): назови, о ком и о чём речь.
-- "type": один из
-  - "prediction": утверждение о будущем. Если говорящий назвал конкретный срок, поставь его в "due" \
-в формате YYYY-MM-DD; если срока он не называл, "due" = null (сам срок не выдумывай).
-  - "fact": утверждение о мире, которое можно найти и проверить по источникам (цифры, события, \
-действия компаний и людей, прошлые и текущие цены).
-  - "self_reference": утверждение о том, что сам говорящий говорил или предсказывал раньше \
-(«я говорил», «мы предупреждали», «я называл эту цену»).
-  - "opinion": оценка, совет, расплывчатый прогноз без условия или срока.
-- "topic": тема в 1–3 слова ("биткоин", "Binance", "нефть").
-- "entity": главный объект утверждения (монета, компания, человек) или null.
+Поля пункта:
+- "t": таймкод строки, где пункт начинается, как в расшифровке ("1:19:49" или "12:05").
+- "quote": дословная цитата из расшифровки, скопированная слово в слово, без таймкодов, \
+8–40 слов, один непрерывный фрагмент.
+- "text": одно самостоятельное предложение, которое прямо формулирует утверждение, понятное \
+без видео (раскрой «он», «это», «там»). Не начинай с «Ведущий утверждает, что», «Автор говорит, \
+что», «По мнению ведущего»; такая рамка допустима только для позиции по новости.
+- "type": "prediction" (о будущем; срок, если названа дата, в "due" как YYYY-MM-DD, иначе null, \
+сроки не выдумывай), "fact" (о мире, проверяемое по источникам), "self_reference" (о том, что \
+он сам говорил или предсказывал раньше), "opinion" (оценка, совет, расплывчатый прогноз).
+- "topic": 1–2 слова.
+- "entity": главный объект (монета, компания, человек) или null.
 - "due": см. выше, иначе null.
-- "checkable": true, если утверждение можно проверить по источникам или дождаться срока; false \
-для мнений и для расплывчатых утверждений.
-- "how_to_check": одна короткая фраза: что именно искать для проверки (для opinion можно "").
+- "checkable": true, если можно проверить по источникам или дождаться срока; для "news" и \
+"opinion" false.
+- "how_to_check": до 12 слов, что искать; только для checkable, иначе "".
 
-Правила: не больше 12 утверждений на кусок; предпочитай конкретные и значимые (цифры, имена, \
-сроки, события) общим рассуждениям; пустой список — допустимый ответ.
+Не больше 8 пунктов на кусок: выбирай конкретные, значимые и проверяемые (цифры, имена, \
+сроки, события). Пустой список допустим. Никакого текста, кроме JSON.
 
-Ответ: ТОЛЬКО JSON-объект без пояснений:
-{"claims":[{"t":"1:19:49","quote":"...","text":"...","type":"prediction","topic":"...","entity":"...","due":null,"checkable":true,"how_to_check":"..."}]}
+Ответ: ТОЛЬКО JSON-объект:
+{"claims":[{"t":"1:19:49","origin":"own","quote":"...","text":"...","news_context":null,"type":"prediction","topic":"...","entity":"...","due":null,"checkable":true,"how_to_check":"..."}]}
 """
 
 
@@ -160,6 +163,8 @@ class Candidate:
     due: str | None
     checkable: bool
     how_to_check: str | None
+    origin: str = "own"
+    news_context: str | None = None
     repeats: int = 1
     row_id: int | None = field(default=None, repr=False)
 
@@ -212,11 +217,15 @@ def validate_claim(raw: dict[str, Any], chunk: Chunk) -> Candidate | None:
 
     best = min(hits, key=lambda i: abs(line_of(i).start - hint) if hint is not None else i)
     due = _valid_date(raw.get("due")) if kind == "prediction" else None
+    origin = str(raw.get("origin") or "own").strip().lower()
+    if origin not in ORIGINS:
+        origin = "own"
     return Candidate(
         t_start=line_of(best).start, quote=quote, text=text, type=kind,
         topic=_opt(raw.get("topic"), 64), entity=_opt(raw.get("entity"), 128), due=due,
-        checkable=bool(raw.get("checkable")) and kind != "opinion",
+        checkable=bool(raw.get("checkable")) and kind != "opinion" and origin == "own",
         how_to_check=_opt(raw.get("how_to_check"), 1000),
+        origin=origin, news_context=_opt(raw.get("news_context"), 1000),
     )
 
 
@@ -262,8 +271,11 @@ class ExtractStats:
     merged: int = 0
     kept: int = 0
     by_type: dict[str, int] = field(default_factory=dict)
+    by_origin: dict[str, int] = field(default_factory=dict)
+    canceled: bool = False
     tokens_in: int = 0
     tokens_out: int = 0
+    cost_usd: float = 0.0
     error: str | None = None
     system_error: bool = False
 
@@ -310,16 +322,28 @@ def extract_video(
             session.execute(delete(Evidence).where(Evidence.claim_id.in_(old)))
             session.execute(delete(Claim).where(Claim.id.in_(old)))
         session.commit()
-    _set_video(sessions, video_id, chunks_total=len(chunks))
+    _set_video(sessions, video_id, chunks_total=len(chunks), rank_status="none")
+    jobs.set_progress(sessions, job_id, f"0/{len(chunks)}")
 
+    with sessions() as session:  # verdicts that survive the re-run: new duplicates merge into them
+        existing = [
+            Candidate(c.t_start, c.quote, c.text, c.type, c.topic, c.entity, c.due, c.checkable,
+                      c.how_to_check, origin=c.origin, news_context=c.news_context,
+                      repeats=c.repeats, row_id=c.id)
+            for c in session.scalars(select(Claim).where(Claim.video_id == video_id))
+        ]
     kept: list[Candidate] = []
     for done, chunk in enumerate(chunks, 1):
+        if jobs.cancel_requested(sessions, job_id):
+            stats.canceled = True
+            break
         result = llm.run(
             sessions, "reader", SYSTEM_PROMPT, chunk_prompt(video, chunk), RawClaims,
             job_id=job_id, timeout=300, adapters=adapters, config=config,
         )
         stats.tokens_in += result.tokens_in
         stats.tokens_out += result.tokens_out
+        stats.cost_usd += result.cost_usd
         if result.system_error:
             stats.error = result.error
             stats.system_error = True
@@ -332,14 +356,19 @@ def extract_video(
             _set_video(sessions, video_id, chunks_done=done)
             continue
         valid = []
+        news_seen = 0
         for raw in result.data.claims:
             stats.claims_raw += 1
             cand = validate_claim(raw, chunk)
+            if cand is not None and cand.origin == "news":
+                news_seen += 1
+                if news_seen > MAX_NEWS_PER_CHUNK:
+                    cand = None
             if cand is None:
                 stats.dropped += 1
             else:
                 valid.append(cand)
-        fresh = dedup(valid, kept)
+        fresh = dedup(valid, existing + kept)
         stats.merged += len(valid) - len(fresh)
         kept.extend(fresh)
         with sessions() as session:
@@ -348,6 +377,7 @@ def extract_video(
                     video_id=video_id, t_start=cand.t_start, quote=cand.quote, text=cand.text,
                     type=cand.type, topic=cand.topic, entity=cand.entity, due=cand.due,
                     checkable=cand.checkable, how_to_check=cand.how_to_check,
+                    origin=cand.origin, news_context=cand.news_context,
                 )
                 session.add(row)
                 session.flush()
@@ -357,10 +387,14 @@ def extract_video(
                     session.get(Claim, cand.row_id).repeats = cand.repeats
             session.commit()
         _set_video(sessions, video_id, chunks_done=done)
+        jobs.set_progress(sessions, job_id, f"{done}/{len(chunks)}")
 
     stats.kept = len(kept)
     for cand in kept:
         stats.by_type[cand.type] = stats.by_type.get(cand.type, 0) + 1
+        stats.by_origin[cand.origin] = stats.by_origin.get(cand.origin, 0) + 1
+    if stats.canceled:
+        return stats  # the worker restores the video flags
     if stats.chunks and stats.chunks_failed == stats.chunks:
         _set_video(sessions, video_id, extract_status="failed",
                    extract_error="every chunk failed")

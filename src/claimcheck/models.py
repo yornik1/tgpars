@@ -104,7 +104,7 @@ class Evidence(Base):
     __tablename__ = "evidence"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     claim_id: Mapped[int] = mapped_column(ForeignKey("claims.id"), index=True)
-    kind: Mapped[str] = mapped_column(String(16))  # web | own_archive | price
+    kind: Mapped[str] = mapped_column(String(16))  # web_page (opened and quoted) | web_snippet (search result only) | own_archive | price
     url: Mapped[str | None] = mapped_column(Text, nullable=True)
     title: Mapped[str | None] = mapped_column(Text, nullable=True)
     quote: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -135,7 +135,7 @@ class Job(Base):
 class LLMCall(Base):
     __tablename__ = "llm_calls"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    role: Mapped[str] = mapped_column(String(16))  # reader | judge | writer
+    role: Mapped[str] = mapped_column(String(16))  # reader | checker | planner | writer
     provider: Mapped[str] = mapped_column(String(32))
     model: Mapped[str] = mapped_column(String(64))
     job_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

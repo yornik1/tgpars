@@ -1,13 +1,16 @@
 # Roles map to an ordered list of "provider:model"; the first one under its daily limit is used,
 # the rest are the fallback order.
 [roles]
+# reader: bulk extraction, checker: fact-check with web tools (both cheap);
+# planner: picks videos and ranks takes (strong); writer: text for the person.
 reader = ["claude_cli:haiku"]
-judge = ["claude_cli:sonnet"]
+checker = ["claude_cli:haiku"]
+planner = ["claude_cli:sonnet"]
 writer = ["claude_cli:sonnet"]
 
 # Calls per calendar day (UTC), counted from the llm_calls table.
 [limits.per_day]
-"claude_cli:haiku" = 300
+"claude_cli:haiku" = 600
 "claude_cli:sonnet" = 60
 
 # An OpenAI-compatible endpoint, used by providers named "openai_http:<model>".

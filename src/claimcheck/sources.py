@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from tiktokpars.config import load_settings
@@ -34,8 +36,15 @@ def channel_id_from_url(url: str, fallback: str | None = None) -> str:
     raise ValueError(f"cannot tell the channel from {url!r}")
 
 
-def list_channel(sessions: sessionmaker, url: str, limit: int = 15) -> Channel:
-    """List the newest ``limit`` videos of a channel tab (/videos, /streams, ...) and upsert them."""
+def list_channel(
+    sessions: sessionmaker, url: str, limit: int = 15,
+    progress: Callable[[str], None] | None = None,
+) -> Channel:
+    """List the newest ``limit`` videos of a channel tab (/videos, /streams, ...) and upsert them.
+
+    The flat listing has no upload dates: they are fetched one video at a time afterwards
+    (a failure for one video only leaves its date empty). ``progress`` gets "dates 4/10".
+    """
     proc = subprocess.run(
         [_ytdlp_bin(), "--flat-playlist", "-J", "--playlist-end", str(limit), url],
         capture_output=True, text=True, timeout=180, check=False,
@@ -70,7 +79,21 @@ def list_channel(sessions: sessionmaker, url: str, limit: int = 15) -> Channel:
                 video.published_at = datetime.fromtimestamp(entry["timestamp"], tz=UTC)
         session.commit()
         session.refresh(channel)
-        return channel
+        channel_snapshot = channel
+    with sessions() as session:
+        missing = list(session.execute(
+            select(Video.id, Video.url).where(
+                Video.channel_id == channel_id, Video.position < limit,
+                Video.published_at.is_(None)).order_by(Video.position)))
+    for done, (video_id, video_url) in enumerate(missing, 1):
+        published = _upload_date(video_url)
+        if published is not None:
+            with sessions() as session:
+                session.get(Video, video_id).published_at = published
+                session.commit()
+        if progress:
+            progress(f"dates {done}/{len(missing)}")
+    return channel_snapshot
 
 
 def _upload_date(url: str) -> datetime | None:
@@ -80,7 +103,8 @@ def _upload_date(url: str) -> datetime | None:
             [_ytdlp_bin(), "--skip-download", "--print", "%(upload_date)s", url],
             capture_output=True, text=True, timeout=60, check=False,
         )
-        return datetime.strptime(proc.stdout.strip(), "%Y%m%d").replace(tzinfo=UTC)
+        last = (proc.stdout.strip().splitlines() or ["NA"])[-1].strip()
+        return datetime.strptime(last, "%Y%m%d").replace(tzinfo=UTC)
     except (subprocess.SubprocessError, ValueError):
         return None
 

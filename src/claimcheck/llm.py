@@ -22,6 +22,7 @@ from tiktokpars.distill.llm import (
     extract_json,
 )
 
+from .jobs import refresh_totals
 from .models import LLMCall
 
 CONFIG_PATH = Path(__file__).with_name("config.toml")
@@ -222,6 +223,7 @@ def _call(
             duration_ms=raw.duration_ms, error=raw.error,
         ))
         session.commit()
+    refresh_totals(sessions, job_id)
     return raw
 
 
