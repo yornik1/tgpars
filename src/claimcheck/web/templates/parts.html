@@ -17,7 +17,7 @@
 {%- endmacro %}
 
 {# ---------------------------------------------------------------- page #}
-{% macro page(chanbar, area, foot, poll, has_channels) -%}
+{% macro page(jobs, chanbar, area, foot, poll, has_channels) -%}
 <!doctype html>
 <html lang="ru">
 <head>
@@ -26,10 +26,11 @@
 <meta name="color-scheme" content="light dark">
 <title>Тейки: проверка</title>
 <link rel="stylesheet" href="/static/claimcheck.css">
-<script src="https://unpkg.com/htmx.org@1.9.12"></script>
+<script src="/static/htmx.min.js"></script>
 <script src="/static/claimcheck.js" defer></script>
 </head>
 <body>
+{{ jobs }}
 <header class="top">
   <div class="wrap">
     <div class="brand">Проверка тейков</div>
@@ -52,9 +53,10 @@
 {{ poll }}
 <div id="bar" class="bar" hidden>
   <div class="bar-in wrap">
-    <button type="button" class="btn primary" id="bar-go">Проверить <b id="bar-n">0</b> · около <span id="bar-m">2</span> мин</button>
+    <button type="button" class="btn primary" id="bar-go">Проверить <b id="bar-n">0</b> · около <span id="bar-m">1 мин</span></button>
     <button type="button" class="btn" id="bar-clear">Снять выбор</button>
   </div>
+  <p id="bar-err" class="bar-err wrap" role="alert" hidden></p>
 </div>
 </body>
 </html>
@@ -99,10 +101,11 @@
 </section>
 {%- endmacro %}
 
-{% macro area(sel, hdr, sum, videos, more, sig, oob=False) -%}
+{% macro area(sel, hdr, sum, rec, videos, more, sig, oob=False) -%}
 <section id="channel" class="channel" data-key="area" data-sig="{{ sig }}" data-ch="{{ sel.id }}" {% if oob %}hx-swap-oob="true"{% endif %}>
   {{ hdr }}
   {{ sum }}
+  {{ rec }}
   {{ videos }}
   {{ more }}
 </section>
@@ -122,13 +125,43 @@
   <div class="bar-seg" role="img" aria-label="Итоги проверки">
     {% for k, n in items if n %}<span class="seg s-{{ k }}" style="flex-grow: {{ n }}" title="{{ LABELS[k] }}: {{ n }}"></span>{% endfor %}
   </div>
+  <p class="sfcap">Показать только с итогом <span class="sfscope">(ролики и тейки открытого ролика)</span>:</p>
   <ul class="legend">
     {% for k, n in items if n %}
     <li><button type="button" class="leg s-{{ k }}" data-sf="{{ k }}" aria-pressed="false"><i class="dot" aria-hidden="true"></i>{{ LABELS[k] }} <b>{{ n }}</b></button></li>
     {% endfor %}
   </ul>
+  <p class="sfnote" id="sfnote" hidden></p>
   {% endif %}
 </div>
+{%- endmacro %}
+
+{# ---------------------------------------------------------------- recommended #}
+{% macro rec(views, planning, can_plan, sig, oob=False) -%}
+<section id="rec" class="rec" data-key="rec" data-sig="{{ sig }}" {% if oob %}hx-swap-oob="true"{% endif %} {% if not views and not planning and not can_plan %}hidden{% endif %}>
+  {% if views %}
+  <h2>С чего начать</h2>
+  <ol class="recl">
+    {% for v in views %}
+    <li class="recrow">
+      <div class="rmain">
+        <button type="button" class="linklike rtitle" data-open="{{ v.id }}">{{ v.title }}</button>
+        {% if v.plan_reason %}<p class="rwhy">{{ v.plan_reason }}</p>{% endif %}
+        <p class="rmeta">{% if v.dur %}<span>{{ v.dur }}</span>{% endif %}<span>{{ v.text }}</span></p>
+      </div>
+      {% if v.can_extract %}
+      <button type="button" class="btn small" hx-post="/video/{{ v.id }}/extract" hx-swap="none">{{ 'Повторить' if v.retry else 'Выделить тейки' }}{% if v.est %} · {{ v.est }}{% endif %}</button>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+  {% if planning %}
+  <p class="planning"><i class="dot pulse" aria-hidden="true"></i> подбираем, какие ролики разобрать первыми…</p>
+  {% elif can_plan %}
+  <p class="planning"><button type="button" class="linklike" hx-post="/plan" hx-swap="none">Подобрать, какие ролики разобрать первыми</button></p>
+  {% endif %}
+</section>
 {%- endmacro %}
 
 {# ---------------------------------------------------------------- videos #}
@@ -136,7 +169,7 @@
 <li class="video" id="v-{{ v.dom }}" data-vid="{{ v.id }}" data-dom="{{ v.dom }}">
   <div class="vrow" tabindex="0" role="button" aria-expanded="false" aria-controls="vp-{{ v.dom }}">
     <div class="vmain">
-      <div class="vtitle">{{ v.title }}</div>
+      <div class="vtitle">{{ v.title }}{% if v.rec %} <span class="recmark">рекомендуем</span>{% endif %}</div>
       <div class="vmeta">
         {% if v.dur %}<span>{{ v.dur }}</span>{% endif %}
         {% if v.views %}<span>{{ v.views }} просм.</span>{% endif %}
@@ -155,7 +188,7 @@
     {% if v.kind in ('queued', 'running') %}<i class="dot pulse" aria-hidden="true"></i>{% endif %}{{ v.text }}
   </span>
   {% if v.can_extract %}
-  <button type="button" class="btn small" hx-post="/video/{{ v.id }}/extract" hx-swap="none">{{ 'Повторить' if v.retry else 'Выделить тейки' }}</button>
+  <button type="button" class="btn small" hx-post="/video/{{ v.id }}/extract" hx-swap="none">{{ 'Повторить' if v.retry else 'Выделить тейки' }}{% if v.est %} · {{ v.est }}{% endif %}</button>
   {% endif %}
 </div>
 {%- endmacro %}
@@ -182,34 +215,49 @@
 {%- endmacro %}
 
 {# ---------------------------------------------------------------- takes #}
-{% macro panel(v, claims, sig, oob=False) -%}
-<div class="vlist" id="vl-{{ v.dom }}" data-key="vl:{{ v.id }}" data-sig="{{ sig }}" {% if oob %}hx-swap-oob="true"{% endif %}>
-  {% if v.kind == 'queued' or v.kind == 'running' and not claims %}
+{% macro panel(v, claims, total, key_n, view, explicit, rank_status, sig, oob=False) -%}
+<div class="vlist" id="vl-{{ v.dom }}" data-key="vl:{{ v.id }}" data-sig="{{ sig }}" data-view="{{ view }}" data-uv="{{ '1' if explicit else '0' }}" {% if oob %}hx-swap-oob="true"{% endif %}>
+  {% if v.kind == 'queued' or v.kind == 'running' and not total %}
   <div class="empty-panel"><p><i class="dot pulse" aria-hidden="true"></i> {{ v.text|capitalize }}. Первые тейки появятся здесь сами.</p></div>
-  {% elif not claims and v.kind == 'error' %}
+  {% elif not total and v.kind == 'error' %}
   <div class="empty-panel err"><p><b>Не удалось выделить тейки.</b> {{ v.full_error or 'Причина не указана.' }}</p>
-    <button type="button" class="btn small" hx-post="/video/{{ v.id }}/extract" hx-swap="none">Повторить</button></div>
-  {% elif not claims and v.kind == 'empty' %}
+    <button type="button" class="btn small" hx-post="/video/{{ v.id }}/extract" hx-swap="none">Повторить{% if v.est %} · {{ v.est }}{% endif %}</button></div>
+  {% elif not total and v.kind == 'empty' %}
   <div class="empty-panel"><p><b>В этом видео не нашли ни одного тейка.</b> Так бывает, если у видео нет субтитров или автор говорил о другом. Можно попробовать ещё раз.</p>
-    <button type="button" class="btn small" hx-post="/video/{{ v.id }}/extract" hx-swap="none">Повторить</button></div>
-  {% elif not claims %}
+    <button type="button" class="btn small" hx-post="/video/{{ v.id }}/extract" hx-swap="none">Повторить{% if v.est %} · {{ v.est }}{% endif %}</button></div>
+  {% elif not total %}
   <div class="empty-panel"><p>Для этого видео тейки ещё не выделяли.</p>
-    <button type="button" class="btn small" hx-post="/video/{{ v.id }}/extract" hx-swap="none">Выделить тейки</button></div>
+    <button type="button" class="btn small" hx-post="/video/{{ v.id }}/extract" hx-swap="none">Выделить тейки{% if v.est %} · {{ v.est }}{% endif %}</button></div>
   {% else %}
   {% set loud = claims|selectattr('checkable')|list %}
   {% set quiet = claims|rejectattr('checkable')|list %}
   <div class="phead">
+    {% if key_n %}
+    <div class="vsw" role="group" aria-label="Какие тейки показывать">
+      <button type="button" class="fchip" aria-pressed="{{ 'true' if view == 'main' else 'false' }}" data-vsw hx-get="/video/{{ v.id }}/takes?view=main" hx-target="#vl-{{ v.dom }}" hx-swap="outerHTML">Главное <b>{{ key_n }}</b></button>
+      <button type="button" class="fchip" aria-pressed="{{ 'true' if view == 'all' else 'false' }}" data-vsw hx-get="/video/{{ v.id }}/takes?view=all" hx-target="#vl-{{ v.dom }}" hx-swap="outerHTML">Все <b>{{ total }}</b></button>
+    </div>
+    {% endif %}
+    {% if view == 'all' %}
     <div class="filters" role="group" aria-label="Тип тейка">
       <button type="button" class="fchip" data-tf="all" aria-pressed="true">все <b>{{ claims|length }}</b></button>
       <button type="button" class="fchip" data-tf="prediction" aria-pressed="false">прогнозы <b>{{ claims|selectattr('type', 'eq', 'prediction')|list|length }}</b></button>
       <button type="button" class="fchip" data-tf="fact" aria-pressed="false">факты <b>{{ claims|selectattr('type', 'eq', 'fact')|list|length }}</b></button>
       <button type="button" class="fchip" data-tf="self_reference" aria-pressed="false">о себе <b>{{ claims|selectattr('type', 'eq', 'self_reference')|list|length }}</b></button>
     </div>
-    <button type="button" class="btn small" data-act="tick-all">Отметить все проверяемые</button>
+    {% endif %}
+    <button type="button" class="btn small" data-act="tick-all">{{ 'Отметить главное' if view == 'main' else 'Отметить все проверяемые' }}</button>
   </div>
+  {% if rank_status in ('queued', 'running') %}
+  <p class="progress"><i class="dot pulse" aria-hidden="true"></i> оцениваем важность тейков…</p>
+  {% elif not key_n %}
+  <p class="progress">{% if rank_status == 'failed' %}Не удалось оценить важность тейков.{% else %}Важность тейков не оценена.{% endif %}
+    <button type="button" class="linklike" hx-post="/video/{{ v.id }}/rank" hx-swap="none">{{ 'Повторить' if rank_status == 'failed' else 'Оценить важность' }}</button></p>
+  {% endif %}
   {% if v.kind == 'running' %}<p class="progress"><i class="dot pulse" aria-hidden="true"></i> {{ v.text|capitalize }}, список пополняется.</p>{% endif %}
   <ul class="takes">
     {% for c in loud %}{{ take(c) }}{% endfor %}
+    <li class="capli" hidden><button type="button" class="foldbtn" data-act="more-takes">показать ещё <span class="capn">{{ PAGE_CAP }}</span></button></li>
     {% if quiet %}
     <li class="fold"><button type="button" class="foldbtn" aria-expanded="false">ещё {{ quiet|length }}: мнения и общие слова</button></li>
     {% for c in quiet %}{{ take(c) }}{% endfor %}
@@ -220,7 +268,7 @@
 {%- endmacro %}
 
 {% macro take(c, oob=False) -%}
-<li class="take {{ 'quiet folded' if not c.checkable }} {{ 'flash' if c.flash }}" id="c-{{ c.id }}" data-key="c:{{ c.id }}" data-sig="{{ c.sig }}"
+<li class="take {{ 'quiet folded' if not c.checkable }} {{ 'flash' if c.flash }}" id="c-{{ c.id }}" data-keytake="{{ '1' if c.key else '0' }}" data-key="c:{{ c.id }}" data-sig="{{ c.sig }}"
     data-cid="{{ c.id }}" data-type="{{ c.type }}" data-status="{{ c.status }}" {% if oob %}hx-swap-oob="true"{% endif %}>
   <div class="trow" id="r-{{ c.id }}" tabindex="0" role="button" aria-expanded="false">
     {% if c.tickable %}
@@ -231,7 +279,15 @@
         <a class="tc" href="{{ c.link }}" target="_blank" rel="noopener noreferrer" title="Открыть видео на {{ c.tc }}">{{ c.tc }}</a>
         <span class="chip t-{{ c.type }}">{{ c.type_label }}</span>
       </div>
+      {% if c.news_context %}<p class="tctx">по поводу новости: {{ c.news_context }}</p>{% endif %}
       <p class="ttext">{{ c.text }}</p>
+      {% if c.ranked %}
+      <p class="trank">
+        <span class="meter"><span class="mlab">важность</span><span class="pips p{{ c.w }}" aria-hidden="true"><i></i><i></i><i></i></span>{% if c.w_word %}<span class="sr">{{ c.w_word }}</span>{% endif %}</span>
+        <span class="meter"><span class="mlab">сомнительность</span><span class="pips p{{ c.s }}" aria-hidden="true"><i></i><i></i><i></i></span>{% if c.s_word %}<span class="sr">{{ c.s_word }}</span>{% endif %}</span>
+        {% if c.reason %}<span class="rreason">{{ c.reason }}</span>{% endif %}
+      </p>
+      {% endif %}
       {% if c.topic or c.due or c.repeats > 1 %}
       <p class="tmeta">
         {% if c.topic %}<span>{{ c.topic }}</span>{% endif %}
@@ -313,9 +369,71 @@
     <span class="sep">·</span>
     {% if st.failed_n %}
     <details class="fails"><summary>ошибок: {{ st.failed_n }}</summary>
-      <ul>{% for j in st.failed %}<li><b>{{ {'list': 'список видео', 'extract': 'тейки', 'check': 'проверка'}.get(j.kind, j.kind) }}</b> <code>{{ j.target }}</code><span class="why">{{ j.error or 'причина не указана' }}</span></li>{% endfor %}</ul>
+      <ul>{% for j in st.failed %}<li><b>{{ {'list': 'список видео', 'plan': 'подбор роликов', 'rank': 'оценка важности', 'extract': 'тейки', 'check': 'проверка'}.get(j.kind, j.kind) }}</b> <code>{{ j.target }}</code><span class="why">{{ j.error or 'причина не указана' }}</span></li>{% endfor %}</ul>
     </details>
     {% else %}<span>ошибок нет</span>{% endif %}
   </div>
 </footer>
+{%- endmacro %}
+
+{# ---------------------------------------------------------------- background jobs #}
+{% macro jrow(j) -%}
+<li class="jrow st-{{ j.state }}" data-job="{{ j.id }}">
+  <div class="jmain">
+    <div class="jtitle" title="{{ j.full }}"><b>{{ j.kind_label }}</b><span class="jt">{{ j.target }}</span></div>
+    <div class="jmeta">
+      <span class="jstate">{% if j.state in ('running', 'queued', 'canceling') %}<i class="dot pulse" aria-hidden="true"></i>{% endif %}{{ j.state_text }}{% if j.finished %} {{ j.finished }}{% endif %}</span>
+      {% if j.progress %}<span>{{ j.progress }}</span>{% endif %}
+      {% if j.state == 'running' and j.elapsed %}<span><time class="el" data-since="{{ j.since }}">{{ j.elapsed }}</time>{% if j.est %} из {{ j.est }}{% endif %}</span>
+      {% elif j.state in ('queued', 'canceling') and (j.est or j.est_tokens) %}<span>{{ j.est }}{% if j.est and j.est_tokens %} · {% endif %}{{ j.est_tokens }}</span>{% endif %}
+      {% if j.tokens %}<span>{{ j.tokens }}</span>{% endif %}
+      {% if j.cost %}<span>≈ {{ j.cost }}</span>{% endif %}
+    </div>
+    {% if j.error %}<p class="jerr">{{ j.error }}</p>{% endif %}
+  </div>
+  <div class="jact">
+    {% if j.can_cancel %}<button type="button" class="btn small" id="jc-{{ j.id }}" hx-post="/jobs/{{ j.id }}/cancel" hx-swap="none">Отменить</button>{% endif %}
+    {% if j.can_retry %}<button type="button" class="btn small" id="jr-{{ j.id }}" hx-post="/jobs/{{ j.id }}/retry" hx-swap="none">Повторить</button>{% endif %}
+  </div>
+</li>
+{%- endmacro %}
+
+{% macro jobs(m, sig, oob=False) -%}
+<div id="jobs" class="jobs {{ 'paused' if m.paused }}" data-key="jobs" data-sig="{{ sig }}" {% if oob %}hx-swap-oob="true"{% endif %}>
+  <div class="jbar wrap">
+    <button type="button" class="jtoggle" id="jtoggle" data-act="jobs-toggle" aria-expanded="false" aria-controls="jpanel">
+      {% if m.running %}<i class="dot pulse" aria-hidden="true"></i>{% endif %}
+      <span class="jsum"><b>Фон</b>
+        {% if m.paused %}<span>пауза</span>{% endif %}
+        {% if m.running or m.queued %}
+        <span>выполняется {{ m.running|length }}</span><span>в очереди {{ m.queued|length }}</span>
+        {% if m.remaining %}<span>{{ m.remaining|replace('≈ ', 'примерно ') }}</span>{% endif %}
+        {% else %}<span>задач нет</span>{% endif %}
+        <span class="jtoday">сегодня {{ m.cost_today }} / {{ m.tokens_today }} токенов</span>
+      </span>
+      <span class="chev" aria-hidden="true"></span>
+    </button>
+    {% if m.paused %}
+    <button type="button" class="btn small primary" id="jpause" hx-post="/jobs/resume" hx-swap="none">Продолжить</button>
+    {% else %}
+    <button type="button" class="btn small" id="jpause" hx-post="/jobs/pause" hx-swap="none">Пауза</button>
+    {% endif %}
+  </div>
+  <div class="jpanel" id="jpanel" hidden>
+    <div class="wrap jin">
+      {% if m.paused %}<p class="jnote">Пауза: новые задачи не берутся, текущие доделываются.</p>{% endif %}
+      {% if m.cancelable %}<div class="jtop"><button type="button" class="btn small" id="jcancelall" hx-post="/jobs/cancel-queued" hx-swap="none">Отменить всё в очереди ({{ m.cancelable }})</button></div>{% endif %}
+      {% if m.running %}<h3>Выполняется</h3><ul class="jlist">{% for j in m.running %}{{ jrow(j) }}{% endfor %}</ul>{% endif %}
+      {% if m.queued %}<h3>В очереди, в порядке выполнения</h3><ul class="jlist">{% for j in m.queued %}{{ jrow(j) }}{% endfor %}</ul>{% endif %}
+      {% if m.recent %}<h3>Недавно завершённые</h3><ul class="jlist">{% for j in m.recent %}{{ jrow(j) }}{% endfor %}</ul>{% endif %}
+      {% if not (m.running or m.queued or m.recent) %}<p class="muted">Пока задач не было.</p>{% endif %}
+      <h3>Сегодня потрачено</h3>
+      {% if m.by_role %}
+      <ul class="jroles">
+        {% for r in m.by_role %}<li><span>{{ r.role }}</span><span>вызовов: {{ r.calls }}</span><span>{{ r.tokens }} токенов</span><span>{{ r.cost or '0 $' }}</span></li>{% endfor %}
+      </ul>
+      {% else %}<p class="muted">Вызовов LLM сегодня не было.</p>{% endif %}
+    </div>
+  </div>
+</div>
 {%- endmacro %}

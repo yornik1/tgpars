@@ -9,18 +9,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy.orm import Session
 
-from claimcheck.models import DB_PATH, OUTCOMES, Channel, Claim, Video, make_sessions
+from claimcheck.models import DB_PATH, OUTCOMES, Channel, Claim, Job, Video, make_sessions
 
 from . import queries as q
 
@@ -34,7 +35,13 @@ LABELS = {
 }
 TYPE_LABELS = {"prediction": "прогноз", "fact": "факт", "self_reference": "о себе", "opinion": "мнение"}
 KIND_LABELS = {"web": "сайт", "own_archive": "прежние слова автора", "price": "цена"}
-MIN_PER_CHECK = 1.5
+KIND_LABELS_JOB = {"list": "Список роликов", "plan": "Подбор роликов", "extract": "Выделение тейков",
+                   "rank": "Оценка важности", "check": "Проверка тейка"}
+ROLE_LABELS = {"reader": "чтение", "planner": "подбор", "checker": "проверка", "judge": "проверка",
+               "writer": "текст"}
+STATE_LABELS = {"running": "идёт", "queued": "в очереди", "canceling": "отменяется", "done": "готово",
+                "failed": "ошибка", "canceled": "отменено"}
+PAGE_CAP = 30  # takes shown before «показать ещё»
 
 
 # ---------------------------------------------------------------- formatting helpers
@@ -77,6 +84,58 @@ def times_word(n: int) -> str:
     return "раза" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "раз"
 
 
+def tok(n: int | None) -> str:
+    n = int(n or 0)
+    if n < 1000:
+        return str(n)
+    if n < 10_000:
+        return f"{n / 1000:.1f}".replace(".", ",").removesuffix(",0") + " тыс."
+    if n < 1_000_000:
+        return f"{round(n / 1000)} тыс."
+    return f"{n / 1_000_000:.1f}".replace(".", ",").removesuffix(",0") + " млн"
+
+
+def usd(c: float | None) -> str:
+    c = float(c or 0)
+    if c <= 0:
+        return ""
+    return "< 0,01 $" if c < 0.005 else f"{c:.2f}".replace(".", ",") + " $"
+
+
+def est_text(sec: float | None) -> str:
+    """'≈ 9 мин', '≈ 40 с', '≈ 1 ч 05 мин'. Empty when unknown."""
+    if not sec or sec <= 0:
+        return ""
+    sec = int(sec)
+    if sec < 60:
+        return f"≈ {sec} с"
+    m = max(round(sec / 60), 1)
+    return f"≈ {m} мин" if m < 60 else f"≈ {m // 60} ч {m % 60:02d} мин"
+
+
+def clock(sec: int) -> str:
+    sec = max(int(sec), 0)
+    hh, rest = divmod(sec, 3600)
+    mm, ss = divmod(rest, 60)
+    return f"{hh}:{mm:02d}:{ss:02d}" if hh else f"{mm}:{ss:02d}"
+
+
+def as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def level(x: float | None) -> int:
+    """0..1 -> 0 (unknown) / 1 / 2 / 3 pips."""
+    if x is None:
+        return 0
+    return 3 if x >= 0.67 else 2 if x >= 0.34 else 1
+
+
+LEVEL_WORDS = {0: "", 1: "низкая", 2: "средняя", 3: "высокая"}
+
+
 def safe_url(url: str | None) -> str | None:
     """Only absolute http(s) URLs may become links."""
     if not url:
@@ -98,6 +157,7 @@ def yt_link(video_id: str, sec: int) -> str:
 
 def video_view(v: Video, st) -> dict:
     total = sum(st.values())
+    keyn = getattr(st, "key", 0)
     checked = sum(n for k, n in st.items() if k in OUTCOMES)
     inflight = st["queued"] + st["checking"]
     if v.extract_status == "queued":
@@ -109,21 +169,28 @@ def video_view(v: Video, st) -> dict:
         kind, text = "error", "ошибка: " + short(v.extract_error or "причина не указана", 110)
     elif total:
         kind = "ready"
-        text = f"тейков: {total} · проверено {checked}"
+        text = f"тейков: {total}"
+        if keyn:
+            text += f" · главных {keyn}"
+        elif v.rank_status in ("queued", "running"):
+            text += " · оцениваем важность…"
+        text += f" · проверено {checked}"
         if inflight:
             text += f" · проверяется {inflight}"
     elif v.extract_status == "done":
         kind, text = "empty", "тейков не нашли"
     else:
         kind, text = "none", "без тейков"
+    est = est_text(q.est_extract_seconds(v.duration))
     return {
-        "id": v.id, "dom": dom_id(v.id), "title": v.title, "dur": duration(v.duration),
+        "id": v.id, "dom": dom_id(v.id), "title": v.title, "dur": duration(v.duration), "est": est,
+        "rec": v.plan_rank is not None, "plan_reason": v.plan_reason or "",
         "views": num(v.views) if v.views is not None else "", "kind": kind, "text": text,
         "full_error": v.extract_error if kind == "error" else "",
         "can_extract": kind in ("none", "empty", "error"),
         "retry": kind in ("empty", "error"),
         "statuses": " ".join(sorted(k for k, n in st.items() if n)),
-        "sig": h(kind, text, " ".join(f"{k}{n}" for k, n in sorted(st.items()))),
+        "sig": h(kind, text, v.plan_rank, v.rank_status, " ".join(f"{k}{n}" for k, n in sorted(st.items()))),
         "url": v.url,
     }
 
@@ -136,10 +203,75 @@ def claim_view(c: Claim, video_id: str, evs, flash: bool = False) -> dict:
         "due_raw": c.due, "repeats": c.repeats or 1, "times": times_word(c.repeats or 1),
         "checkable": bool(c.checkable), "tickable": bool(c.checkable) and c.status in q.TICKABLE,
         "how": c.how_to_check, "note": c.verdict_note, "flash": flash,
+        "news_context": c.news_context, "key": bool(c.key_take),
+        "w": level(c.weight), "s": level(c.suspicion), "w_word": LEVEL_WORDS[level(c.weight)],
+        "s_word": LEVEL_WORDS[level(c.suspicion)], "reason": c.rank_reason,
+        "ranked": c.priority is not None or c.weight is not None or c.suspicion is not None,
         "evidence": [{"title": e.title, "url": safe_url(e.url), "raw_url": e.url, "quote": e.quote,
                       "note": e.note, "kind": KIND_LABELS.get(e.kind, e.kind)} for e in evs],
-        "sig": f"{c.status}:{h(c.status, c.verdict_note, len(evs), c.checked_at, c.text)}",
+        "sig": f"{c.status}:{h(c.status, c.verdict_note, len(evs), c.checked_at, c.text, c.news_context, c.key_take, c.priority, c.weight, c.suspicion, c.rank_reason)}",
     }
+
+
+def job_view(j: Job, label: dict, now: datetime) -> dict:
+    state = j.status
+    if j.status in ("queued", "running") and j.cancel_requested:
+        state = "canceling"
+    started = as_utc(j.started_at) if j.status == "running" else None
+    est = j.est_seconds
+    if not est:
+        if j.kind == "extract":
+            est = q.est_extract_seconds(label.get("duration"))
+        elif j.kind == "check":
+            est = q.SEC_PER_CHECK
+    est_tokens = j.est_tokens
+    elapsed = None
+    if started:
+        elapsed = max(int((now - started).total_seconds()), 0)
+    tokens = (j.tokens_in or 0) + (j.tokens_out or 0)
+    quoted = j.kind in ("extract", "rank", "check")
+    target = f"«{short(label['label'], 120)}»" if quoted else short(label["label"], 120)
+    fin = as_utc(j.finished_at or j.updated_at)
+    return {
+        "id": j.id, "kind": j.kind, "kind_label": KIND_LABELS_JOB.get(j.kind, j.kind), "target": target,
+        "full": f"{KIND_LABELS_JOB.get(j.kind, j.kind)} · {' '.join((label['label'] or '').split())}",
+        "state": state, "state_text": STATE_LABELS.get(state, state), "progress": j.progress or "",
+        "since": started.timestamp() if started else None,
+        "elapsed": clock(elapsed) if elapsed is not None else "",
+        "est": est_text(est), "est_tokens": f"≈ {tok(est_tokens)} токенов" if est_tokens else "",
+        "tokens": f"{tok(tokens)} токенов" if tokens else "", "cost": usd(j.cost_usd),
+        "error": j.error or "" if j.status == "failed" else "",
+        "can_cancel": j.status in q.OPEN_JOB and not j.cancel_requested,
+        "can_retry": j.status in ("failed", "canceled"),
+        "finished": fin.astimezone().strftime("%H:%M") if fin and j.status in q.FINAL_JOB else "",
+        "remaining": (max((est or 0) - (elapsed or 0), 0) if j.status == "running" else (est or 0)),
+        "sig": h(j.id, state, j.progress, tokens, j.cost_usd, j.error, j.est_seconds, j.est_tokens),
+    }
+
+
+def jobs_model(s: Session) -> dict:
+    ov = q.jobs_overview(s)
+    jobs = ov["running"] + ov["queued"] + ov["recent"]
+    labels = q.job_labels(s, jobs)
+    now = datetime.now(UTC)
+    rows = {k: [job_view(j, labels[j.id], now) for j in v] for k, v in ov.items()}
+    by_role = [{"role": ROLE_LABELS.get(r, r), "calls": n, "tokens": tok(t), "cost": usd(c), "t": t, "c": c}
+               for r, n, t, c in q.today_by_role(s)]
+    tokens_today = sum(r["t"] for r in by_role)
+    cost_today = sum(r["c"] for r in by_role)
+    remaining = sum(v["remaining"] for v in rows["running"] + rows["queued"])
+    minutes = round(remaining / 60) if remaining else 0
+    cancelable = sum(1 for v in rows["queued"] if v["can_cancel"])
+    paused = q.is_paused(s)
+    m = {"running": rows["running"], "queued": rows["queued"], "recent": rows["recent"],
+         "paused": paused, "by_role": by_role, "cancelable": cancelable,
+         "remaining": est_text(max(remaining, 60 if remaining else 0)) if remaining else "",
+         "tokens_today": tok(tokens_today), "cost_today": usd(cost_today) or "0 $",
+         "calls_today": sum(r["calls"] for r in by_role)}
+    m["sig"] = h(paused, minutes, tokens_today, cost_today, cancelable,
+                 [v["sig"] for v in rows["running"] + rows["queued"] + rows["recent"]],
+                 [(r["role"], r["calls"]) for r in by_role])
+    return m
 
 
 # ---------------------------------------------------------------- app
@@ -148,7 +280,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     sessions = make_sessions(Path(db_path) if db_path else DB_PATH)
     env = Environment(loader=FileSystemLoader(HERE / "templates"),
                       autoescape=select_autoescape(["html"]), trim_blocks=True, lstrip_blocks=True)
-    env.globals.update(LABELS=LABELS, TYPE_LABELS=TYPE_LABELS, MIN_PER_CHECK=MIN_PER_CHECK)
+    env.globals.update(LABELS=LABELS, TYPE_LABELS=TYPE_LABELS, PAGE_CAP=PAGE_CAP)
     env.filters.update(num=num, urlq=lambda s: quote(s, safe=""))
     M = env.get_template("parts.html").module
 
@@ -180,7 +312,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return sig, M.foot(st, sig, oob)
 
     def f_videos(vids: list[Video], stats, oob=False):
-        views = [video_view(v, stats.get(v.id, q.Counter())) for v in vids]
+        views = [video_view(v, stats.get(v.id, q.VStat())) for v in vids]
         sig = h([v.id for v in vids])
         return sig, M.videos(views, sig, oob)
 
@@ -190,19 +322,39 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     def f_vs(vv, oob=False):
         return vv["sig"], M.vstate(vv, oob)
 
-    def f_panel(s, video_id, stats_row, oob=False, video: Video | None = None):
+    def f_panel(s, video_id, stats_row, oob=False, video: Video | None = None, view: str | None = None):
         video = video or s.get(Video, video_id)
         if video is None:
             return None
         vv = video_view(video, stats_row)
         claims = q.video_claims(s, video_id)
+        total = len(claims)
+        key_n = sum(1 for c in claims if c.key_take)
+        explicit = view == "all" or (view == "main" and key_n > 0)
+        view = view if explicit else ("main" if key_n else "all")
+        if view == "main":
+            claims = sorted((c for c in claims if c.key_take),
+                            key=lambda c: (c.priority is None, -(c.priority or 0), c.t_start, c.id))
         evs = q.evidence_for(s, [c.id for c in claims])
         views = [claim_view(c, video_id, evs.get(c.id, [])) for c in claims]
-        sig = h([(c["id"], c["checkable"], c["type"]) for c in views], vv["kind"])
-        return sig, M.panel(vv, views, sig, oob)
+        sig = h([(c["id"], c["checkable"], c["type"], c["key"], c["ranked"]) for c in views], total, key_n,
+                vv["kind"], video.rank_status, view, explicit)
+        return sig, M.panel(vv, views, total, key_n, view, explicit, video.rank_status, sig, oob)
 
     def f_take(cv, oob=False):
         return cv["sig"], M.take(cv, oob)
+
+    def f_jobs(s, oob=False):
+        m = jobs_model(s)
+        return m["sig"], M.jobs(m, m["sig"], oob)
+
+    def f_rec(s, sel, stats, n_videos, oob=False):
+        vids = q.rec_videos(s, sel.id)
+        planning = q.has_open_job(s, "plan", sel.id)
+        views = [video_view(v, stats.get(v.id, q.VStat())) for v in vids]
+        can_plan = not vids and not planning and n_videos > 1
+        sig = h(planning, can_plan, [(v["id"], v["sig"], v["plan_reason"]) for v in views])
+        return sig, M.rec(views, planning, can_plan, sig, oob)
 
     def area_sig(sel, jobs):
         return sel.id if sel else f"none:{bool(jobs)}"
@@ -215,8 +367,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         totals = q.channel_totals(stats, total)
         vids = q.videos_page(s, sel.id, 0, q.PAGE)
         return area_sig(sel, jobs), M.area(
-            sel, f_hdr(sel, totals)[1], f_sum(totals)[1], f_videos(vids, stats)[1],
-            f_more(sel, len(vids), total), area_sig(sel, jobs), oob)
+            sel, f_hdr(sel, totals)[1], f_sum(totals)[1], f_rec(s, sel, stats, total)[1],
+            f_videos(vids, stats)[1], f_more(sel, len(vids), total), area_sig(sel, jobs), oob)
 
     # ---- diff against what the browser shows
 
@@ -236,6 +388,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         sig, html = f_foot(s, oob=True)
         if known.get("foot") != sig:
             out.append(html)
+        sig, html = f_jobs(s, oob=True)
+        if known.get("jobs") != sig:
+            out.append(html)
 
         if known.get("area") != area_sig(sel, jobs):
             out.append(f_area(s, chs, sel, jobs, oob=True)[1])
@@ -243,7 +398,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             stats = q.claim_stats(s, channel_id=sel.id)
             total = q.video_total(s, sel.id)
             totals = q.channel_totals(stats, total)
-            for key, frag in (("hdr", f_hdr(sel, totals, True)), ("sum", f_sum(totals, True))):
+            for key, frag in (("hdr", f_hdr(sel, totals, True)), ("sum", f_sum(totals, True)),
+                              ("rec", f_rec(s, sel, stats, total, True))):
                 if known.get(key) != frag[0]:
                     out.append(frag[1])
             nv = int(p.get("nv") or 0)
@@ -258,13 +414,14 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             if not vids_changed:
                 keys = [k[3:] for k in known if k.startswith("vs:")]
                 for vid, v in q.videos_by_ids(s, keys).items():
-                    sig, html = f_vs(video_view(v, stats.get(vid, q.Counter())), True)
+                    sig, html = f_vs(video_view(v, stats.get(vid, q.VStat())), True)
                     if known.get(f"vs:{vid}") != sig:
                         out.append(html)
             full_panels: set[str] = set()
             for key in [k for k in known if k.startswith("vl:")]:
                 vid = key[3:]
-                res = f_panel(s, vid, stats.get(vid, q.Counter()), True)
+                res = f_panel(s, vid, stats.get(vid, q.VStat()), True,
+                              view=p.get("view") if p.get("uv") == "1" else None)
                 if res and res[0] != known[key]:
                     out.append(res[1])
                     full_panels.add(vid)
@@ -300,7 +457,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             sel = q.pick_channel(chs, ch)
             jobs = q.list_jobs_to_show(s, chs)
             return M.page(
-                f_chanbar(chs, sel, jobs)[1], f_area(s, chs, sel, jobs)[1], f_foot(s)[1],
+                f_jobs(s)[1], f_chanbar(chs, sel, jobs)[1], f_area(s, chs, sel, jobs)[1], f_foot(s)[1],
                 M.poller(q.is_active(s, sel.id if sel else None), False), bool(chs))
 
     @app.get("/channel", response_class=HTMLResponse)
@@ -322,17 +479,17 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             stats = q.claim_stats(s, channel_id=sel.id)
             vids = q.videos_page(s, sel.id, offset, q.PAGE)
             total = q.video_total(s, sel.id)
-            views = [video_view(v, stats.get(v.id, q.Counter())) for v in vids]
+            views = [video_view(v, stats.get(v.id, q.VStat())) for v in vids]
             return M.videos_more(views) + f_more(sel, offset + len(vids), total)
 
     @app.get("/video/{video_id}/takes", response_class=HTMLResponse)
-    def takes(video_id: str) -> str:
+    def takes(video_id: str, view: str | None = None) -> str:
         with db() as s:
             v = s.get(Video, video_id)
             if v is None:
                 return M.gone()
-            st = q.claim_stats(s, vids=[video_id]).get(video_id, q.Counter())
-            return f_panel(s, video_id, st, video=v)[1]
+            st = q.claim_stats(s, vids=[video_id]).get(video_id, q.VStat())
+            return f_panel(s, video_id, st, video=v, view=view)[1]
 
     @app.post("/channels", response_class=HTMLResponse)
     async def add_channel(request: Request) -> HTMLResponse:
@@ -367,11 +524,80 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             return diff(s, p)
 
     @app.post("/check", response_class=HTMLResponse)
-    async def check(request: Request) -> HTMLResponse:
+    async def check(request: Request):
+        """Errors answer with a non-2xx status and a plain Russian sentence; the page keeps the ticks
+        and shows that sentence inside the sticky bar."""
         p = await params(request)
         ids = [int(x) for x in (p.get("ids") or "").split(",") if x.strip().isdigit()]
+        if not ids:
+            return PlainTextResponse("Не выбрано ни одного тейка.", status_code=400)
+        try:
+            with db() as s:
+                q.request_checks(s, ids)
+                s.commit()
+                return diff(s, p)
+        except Exception:
+            logging.getLogger("claimcheck.web").exception("check request failed")
+            return PlainTextResponse("Не удалось поставить проверки в очередь: база данных не ответила. "
+                                     "Отметки сохранены, попробуйте ещё раз.", status_code=500)
+
+    @app.post("/video/{video_id}/rank", response_class=HTMLResponse)
+    async def rank(video_id: str, request: Request) -> HTMLResponse:
+        p = await params(request)
         with db() as s:
-            q.request_checks(s, ids)
+            q.request_rank(s, video_id)
+            s.commit()
+            return diff(s, p)
+
+    @app.post("/plan", response_class=HTMLResponse)
+    async def plan(request: Request) -> HTMLResponse:
+        p = await params(request)
+        with db() as s:
+            sel = q.pick_channel(q.channels(s), p.get("ch"))
+            if sel is not None:
+                q.request_plan(s, sel.id)
+                s.commit()
+            return diff(s, p)
+
+    # ---- background jobs: the web only writes cancel_requested, fresh Job rows and the pause flag
+
+    @app.post("/jobs/cancel-queued", response_class=HTMLResponse)
+    async def jobs_cancel_queued(request: Request) -> HTMLResponse:
+        p = await params(request)
+        with db() as s:
+            q.cancel_queued(s)
+            s.commit()
+            return diff(s, p)
+
+    @app.post("/jobs/pause", response_class=HTMLResponse)
+    async def jobs_pause(request: Request) -> HTMLResponse:
+        p = await params(request)
+        with db() as s:
+            q.set_paused(s, True)
+            s.commit()
+            return diff(s, p)
+
+    @app.post("/jobs/resume", response_class=HTMLResponse)
+    async def jobs_resume(request: Request) -> HTMLResponse:
+        p = await params(request)
+        with db() as s:
+            q.set_paused(s, False)
+            s.commit()
+            return diff(s, p)
+
+    @app.post("/jobs/{job_id}/cancel", response_class=HTMLResponse)
+    async def job_cancel(job_id: int, request: Request) -> HTMLResponse:
+        p = await params(request)
+        with db() as s:
+            q.cancel_job(s, job_id)
+            s.commit()
+            return diff(s, p)
+
+    @app.post("/jobs/{job_id}/retry", response_class=HTMLResponse)
+    async def job_retry(job_id: int, request: Request) -> HTMLResponse:
+        p = await params(request)
+        with db() as s:
+            q.retry_job(s, job_id)
             s.commit()
             return diff(s, p)
 
