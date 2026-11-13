@@ -347,3 +347,10 @@ h1, h2, h4 { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   .pulse, .dot, .take.flash > .trow, .chev { animation: none; transition: none; }
 }
+
+/* video preview */
+.vthumb { flex: none; width: 160px; height: 90px; object-fit: cover; border-radius: 8px; background: var(--surface-2); }
+.vmeta { flex-wrap: wrap; row-gap: 2px; }
+.vmeta a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.vmeta a:hover { color: var(--ink); }
+@media (max-width: 560px) { .vthumb { width: 104px; height: 58px; } }

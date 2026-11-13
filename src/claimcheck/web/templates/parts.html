@@ -168,11 +168,14 @@
 {% macro video_li(v) -%}
 <li class="video" id="v-{{ v.dom }}" data-vid="{{ v.id }}" data-dom="{{ v.dom }}">
   <div class="vrow" tabindex="0" role="button" aria-expanded="false" aria-controls="vp-{{ v.dom }}">
+    {% if v.thumb %}<img class="vthumb" src="{{ v.thumb }}" alt="" loading="lazy" width="160" height="90">{% endif %}
     <div class="vmain">
       <div class="vtitle">{{ v.title }}{% if v.rec %} <span class="recmark">рекомендуем</span>{% endif %}</div>
       <div class="vmeta">
-        {% if v.dur %}<span>{{ v.dur }}</span>{% endif %}
+        {% if v.date %}<span>{{ v.date }}</span>{% endif %}
+        {% if v.dur %}<span>стрим {{ v.dur }}</span>{% endif %}
         {% if v.views %}<span>{{ v.views }} просм.</span>{% endif %}
+        {% if v.url %}<a href="{{ v.url }}" target="_blank" rel="noopener noreferrer">смотреть на YouTube ↗</a>{% endif %}
       </div>
       {{ vstate(v) }}
     </div>

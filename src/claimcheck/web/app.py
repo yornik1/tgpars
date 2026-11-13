@@ -64,7 +64,22 @@ def timecode(sec: int | None) -> str:
 def duration(sec: int | None) -> str:
     if not sec:
         return ""
-    return f"{sec // 3600}:{(sec % 3600) // 60:02d}"
+    hours, minutes = sec // 3600, (sec % 3600) // 60
+    return f"{hours} ч {minutes:02d} мин" if hours else f"{minutes} мин"
+
+
+MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+
+
+def day(value) -> str:
+    return f"{value.day} {MONTHS[value.month - 1]} {value.year}" if value else ""
+
+
+def thumb(video_id: str) -> str:
+    """YouTube's own preview image; empty for other platforms."""
+    platform, _, raw = video_id.partition(":")
+    ok = platform == "yt" and raw and all(ch.isalnum() or ch in "-_" for ch in raw)
+    return f"https://i.ytimg.com/vi/{raw}/mqdefault.jpg" if ok else ""
 
 
 def num(n: int | None) -> str:
@@ -191,7 +206,7 @@ def video_view(v: Video, st) -> dict:
         "retry": kind in ("empty", "error"),
         "statuses": " ".join(sorted(k for k, n in st.items() if n)),
         "sig": h(kind, text, v.plan_rank, v.rank_status, " ".join(f"{k}{n}" for k, n in sorted(st.items()))),
-        "url": v.url,
+        "url": safe_url(v.url), "date": day(v.published_at), "thumb": thumb(v.id),
     }
 
 

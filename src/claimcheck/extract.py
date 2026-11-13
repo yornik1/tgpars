@@ -320,12 +320,17 @@ def extract_video(
         stats.error = str(exc)
         return stats
     chunks = make_chunks(cues)
+    upto: int | None = None  # a partial run only replaces takes inside the range it re-reads
     if max_chunks is not None:
+        if max_chunks < len(chunks):
+            upto = chunks[max_chunks].start
         chunks = chunks[:max_chunks]
     stats.chunks = len(chunks)
     with sessions() as session:  # re-run: drop what was never checked, keep the verdicts
-        old = list(session.scalars(select(Claim.id).where(
-            Claim.video_id == video_id, Claim.status == "unchecked")))
+        stale = select(Claim.id).where(Claim.video_id == video_id, Claim.status == "unchecked")
+        if upto is not None:
+            stale = stale.where(Claim.t_start < upto)
+        old = list(session.scalars(stale))
         if old:
             session.execute(delete(Evidence).where(Evidence.claim_id.in_(old)))
             session.execute(delete(Claim).where(Claim.id.in_(old)))
