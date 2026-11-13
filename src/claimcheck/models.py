@@ -23,8 +23,13 @@ STATUSES = ("unchecked", "queued", "checking", "confirmed", "refuted", "contradi
             "unfalsifiable", "pending", "unverified")
 OUTCOMES = STATUSES[3:]
 # Job.kind: list (target = channel url), extract (target = Video.id), check (target = Claim.id)
-JOB_KINDS = ("list", "extract", "check")
-JOB_STATUSES = ("queued", "running", "done", "failed")
+# plan (target = Channel.id): a strong model picks which videos are worth processing first.
+# rank (target = Video.id): a strong model weighs the takes of one video and orders them.
+JOB_KINDS = ("list", "plan", "extract", "rank", "check")
+JOB_STATUSES = ("queued", "running", "done", "failed", "canceled")
+# Claim.origin: own = the speaker's own assertion or his stance on a piece of news;
+# news = he is only reading/retelling news or someone else's words (never fact-checked as his take).
+ORIGINS = ("own", "news")
 
 
 def _now() -> datetime:
@@ -59,6 +64,11 @@ class Video(Base):
     extract_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     chunks_total: Mapped[int] = mapped_column(Integer, default=0)
     chunks_done: Mapped[int] = mapped_column(Integer, default=0)
+    # set by the plan job: 1 = process first; null = not recommended
+    plan_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    plan_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # none | queued | running | done | failed  (the rank job for this video)
+    rank_status: Mapped[str] = mapped_column(String(16), default="none")
 
 
 class Claim(Base):
@@ -75,6 +85,16 @@ class Claim(Base):
     checkable: Mapped[bool] = mapped_column(Boolean, default=False)
     how_to_check: Mapped[str | None] = mapped_column(Text, nullable=True)
     repeats: Mapped[int] = mapped_column(Integer, default=1)  # how many times said in this video
+    origin: Mapped[str] = mapped_column(String(8), default="own")
+    # for a stance on news: one sentence saying which news he is reacting to
+    news_context: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # set by the rank job, all 0..1: weight = how much it matters to a viewer (money, decisions,
+    # reach in the video); suspicion = how likely it is wrong or unfounded; priority = check order.
+    weight: Mapped[float | None] = mapped_column(Float, nullable=True)
+    suspicion: Mapped[float | None] = mapped_column(Float, nullable=True)
+    priority: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
+    rank_reason: Mapped[str | None] = mapped_column(Text, nullable=True)  # one short phrase
+    key_take: Mapped[bool] = mapped_column(Boolean, default=False)  # in the video's top list
     status: Mapped[str] = mapped_column(String(16), default="unchecked", index=True)
     verdict_note: Mapped[str | None] = mapped_column(Text, nullable=True)  # 1-2 sentences, why this outcome
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -100,6 +120,16 @@ class Job(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    progress: Mapped[str | None] = mapped_column(String(64), nullable=True)  # e.g. "6/16"
+    est_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)  # estimate made at enqueue
+    est_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # running totals, updated by the worker after every LLM call of this job
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class LLMCall(Base):
@@ -118,6 +148,35 @@ class LLMCall(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class Setting(Base):
+    """Small key/value store. Known keys: "paused" = "1" stops the worker from taking new jobs."""
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+
+
+def _add_missing_columns(engine) -> None:
+    """create_all never alters an existing table: add columns that newer code expects."""
+    from sqlalchemy import inspect
+    from sqlalchemy.schema import CreateColumn
+
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                ddl = str(CreateColumn(col).compile(engine)).replace(" NOT NULL", "")
+                default = col.default.arg if col.default is not None and not callable(col.default.arg) else None
+                if default is not None:
+                    literal = int(default) if isinstance(default, bool) else default
+                    ddl += f" DEFAULT {literal!r}"
+                conn.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {ddl}")
+
+
 def make_sessions(path: Path | None = None) -> sessionmaker:
     """Create the file and tables if missing; return a session factory."""
     target = path or DB_PATH
@@ -126,4 +185,5 @@ def make_sessions(path: Path | None = None) -> sessionmaker:
     with engine.connect() as conn:
         conn.exec_driver_sql("PRAGMA journal_mode=WAL")
     Base.metadata.create_all(engine)
+    _add_missing_columns(engine)
     return sessionmaker(engine, expire_on_commit=False)
