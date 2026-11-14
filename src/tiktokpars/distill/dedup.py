@@ -46,6 +46,26 @@ class Embedder(Protocol):
         """One vector per text, or None when the model is unavailable."""
 
 
+def _release_torch_cache() -> None:
+    """Hand the freed model memory back to macOS.
+
+    Dropping the model frees its tensors only inside PyTorch's caching allocator:
+    on Apple Silicon ~3 GB of Metal buffers stayed mapped to the daemon for days
+    after the "unload" until the cache was emptied.
+    """
+    try:
+        import torch
+    except Exception:  # noqa: BLE001 - torch missing/broken: nothing to release
+        return
+    try:
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception as exc:  # noqa: BLE001 - best effort, never break the daemon
+        log.warning("could not empty the torch cache: %s", exc)
+
+
 class BgeEmbedder:
     """Lazy local bge-m3 via sentence-transformers; unloads itself when idle."""
 
@@ -90,6 +110,7 @@ class BgeEmbedder:
                 return
             self._model = None
             gc.collect()
+            _release_torch_cache()
             log.info("embedding model %s unloaded (idle)", self.model_id)
 
     def encode(self, texts: list[str]) -> list[Sequence[float]] | None:
