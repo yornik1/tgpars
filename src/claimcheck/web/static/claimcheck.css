@@ -8,6 +8,9 @@
   --muted: #5b6474;
   --line: #dde1e8;
   --line-strong: #c3c9d4;
+  --field-line: #848d9d;
+  --shadow-bar: rgba(0, 0, 0, .08);
+  --shadow-panel: rgba(0, 0, 0, .14);
   --focus: #2f6fed;
   --flash: #fff3c4;
   --c-confirmed: #1d9a55;
@@ -28,6 +31,7 @@
     --muted: #9aa4b5;
     --line: #2a303b;
     --line-strong: #3b4351;
+    --field-line: #636c7c;
     --focus: #6f9bff;
     --flash: #4a4220;
     --c-confirmed: #4cc38a;
@@ -42,8 +46,9 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; overflow-x: clip; }
 body {
+  overflow-x: clip;
   margin: 0;
   padding-bottom: 96px;
   background: var(--bg);
@@ -77,7 +82,7 @@ h1, h2, h4 { margin: 0; }
 .addrow { display: flex; gap: 8px; }
 .addrow input {
   flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 8px;
-  border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font: inherit;
+  border: 1px solid var(--field-line); background: var(--surface); color: var(--ink); font: inherit;
 }
 .addrow input::placeholder { color: var(--muted); opacity: .7; }
 .addrow .btn { min-height: 44px; }
@@ -232,7 +237,7 @@ h1, h2, h4 { margin: 0; }
 .empty-li { list-style: none; }
 
 /* sticky action bar */
-.bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--surface); border-top: 1px solid var(--line-strong); box-shadow: 0 -4px 14px rgba(0, 0, 0, .08); }
+.bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--surface); border-top: 1px solid var(--line-strong); box-shadow: 0 -4px 14px var(--shadow-bar); }
 .bar-in { display: flex; gap: 10px; padding-top: 10px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
 .bar .btn { min-height: 44px; padding: 0 12px; white-space: nowrap; }
 .bar #bar-go { flex: 1; }
@@ -267,7 +272,7 @@ h1, h2, h4 { margin: 0; }
 .jtoggle .dot { --st: var(--c-pending); }
 .jpanel {
   position: absolute; left: 0; right: 0; top: 100%; background: var(--surface);
-  border-bottom: 1px solid var(--line-strong); box-shadow: 0 10px 24px rgba(0, 0, 0, .14);
+  border-bottom: 1px solid var(--line-strong); box-shadow: 0 10px 24px var(--shadow-panel);
   max-height: calc(100vh - 56px - 96px); max-height: calc(100dvh - 56px - 96px); overflow-y: auto; overscroll-behavior: contain;
 }
 .jin { padding-top: 4px; padding-bottom: 14px; }
@@ -353,4 +358,14 @@ h1, h2, h4 { margin: 0; }
 .vmeta { flex-wrap: wrap; row-gap: 2px; }
 .vmeta a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
 .vmeta a:hover { color: var(--ink); }
-@media (max-width: 560px) { .vthumb { width: 104px; height: 58px; } }
+@media (max-width: 560px) {
+  .vthumb { width: 104px; height: 58px; }
+  /* phones: the status line and its button take the full row under the thumbnail, so the label never wraps */
+  .vrow:has(> .vthumb) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 10px; }
+  .vrow:has(> .vthumb) > .vmain { display: contents; }
+  .vrow:has(> .vthumb) > .vthumb { grid-column: 1; grid-row: 1 / span 2; }
+  .vrow:has(> .vthumb) .vtitle, .vrow:has(> .vthumb) .vmeta { grid-column: 2; }
+  .vrow:has(> .vthumb) > .chev { grid-column: 3; grid-row: 1; }
+  .vrow:has(> .vthumb) .vstate { grid-column: 1 / -1; margin-top: 8px; }
+  .vstate .btn { white-space: nowrap; }
+}
