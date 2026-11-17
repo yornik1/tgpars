@@ -216,14 +216,16 @@
   }
 
   function toggleVideo(li, forceOpen) {
-    const top = li.getBoundingClientRect().top;
+    // measure the row, not the li: on wide screens the open li has no box of its own (display: contents)
+    const row = $(".vrow", li);
+    const top = row.getBoundingClientRect().top;
     S.open = (S.open === li.dataset.vid && !forceOpen) ? null : li.dataset.vid;
     S.expanded.clear();
     S.lim = 30;
     writeHash();
     syncOpen();
     // keep the clicked row where the finger is, even if a panel above it collapsed
-    const shift = li.getBoundingClientRect().top - top;
+    const shift = row.getBoundingClientRect().top - top;
     if (shift) window.scrollBy(0, shift);
   }
 
@@ -263,7 +265,7 @@
       const li = $$("#videos > li.video").find((x) => x.dataset.vid === op.dataset.open);
       if (li) {
         if (S.open !== li.dataset.vid) toggleVideo(li, true);
-        li.scrollIntoView({ block: "start", behavior: "smooth" });
+        $(".vrow", li).scrollIntoView({ block: "start", behavior: "smooth" });
       }
       return;
     }
@@ -334,8 +336,9 @@
     hydrate();
     const li = S.open && $$("#videos > li.video").find((x) => x.dataset.vid === S.open);
     if (li && window.scrollY < 5) {
-      const r = li.getBoundingClientRect();
-      if (r.top > innerHeight - 80) li.scrollIntoView({ block: "start" });
+      const row = $(".vrow", li);
+      const r = row.getBoundingClientRect();
+      if (r.top > innerHeight - 80) row.scrollIntoView({ block: "start" });
     }
   });
 })();

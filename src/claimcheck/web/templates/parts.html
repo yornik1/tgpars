@@ -28,7 +28,7 @@
 <meta name="description" content="Что авторы YouTube-каналов утверждали и предсказывали, и что из этого подтвердилось.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Text:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="/static/claimcheck.css">
 <script src="/static/htmx.min.js"></script>
 <script src="/static/claimcheck.js" defer></script>
@@ -240,6 +240,7 @@
   <div class="empty-panel"><p>Для этого видео тейки ещё не выделяли.</p>
     <button type="button" class="btn small" hx-post="/video/{{ v.id }}/extract" hx-swap="none">Выделить тейки{% if v.est %} <span class="est">{{ v.est }}</span>{% endif %}</button></div>
   {% else %}
+  <p class="ptitle">{{ v.title }}</p>
   {% set loud = claims|selectattr('checkable')|list %}
   {% set quiet = claims|rejectattr('checkable')|list %}
   <div class="phead">

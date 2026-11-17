@@ -1,5 +1,34 @@
 [
  {
+  "shape": "app screen: workbench, master-detail",
+  "theme": "dusk",
+  "axes": "dark/grotesk-sans/cool",
+  "hero": "none (app)",
+  "nav": "kept jobs strip + low add row",
+  "footer": "kept cost line",
+  "imagery": "youtube thumbnails",
+  "photos": [],
+  "entry": "redesign full",
+  "fingerprint": "list left, sticky takes pane right",
+  "sections": [
+   "jobs",
+   "top",
+   "record",
+   "rec",
+   "streams+pane",
+   "bar",
+   "foot"
+  ],
+  "signature": "takes ledger pane beside the stream list",
+  "waived": [
+   "39b",
+   "72"
+  ],
+  "prompt": "redesign src/claimcheck/web: the Console look read as a tablet/ad",
+  "date": "2026-11-17",
+  "mode": "build"
+ },
+ {
   "mode": "redesign",
   "depth": "full",
   "scope": "app",
