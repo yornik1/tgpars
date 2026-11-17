@@ -2,7 +2,8 @@
  * nav: kept, the jobs strip as the top bar, the wordmark and the add form in one row under it · signature: the channel record, its figures set as readings over the verdict bar · states: loading, empty, error, full (kept) · console: graphite, paper under a light system
  * axes: dark/grotesk-sans/chromatic-amber · posture: restrained · contrast: pass · faces: Onest and JetBrains Mono stand in for Host Grotesk and Atkinson Hyperlegible Mono, which carry no Cyrillic · v2.0.0 */
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4 · weakest: S, a list of videos reads like any feed; the channel's own figures now lead as readings, the verdicts carry ok, bad, amber and cool by meaning */
-/* Hallmark · waive 39b: .vrow is a whole clickable video row (role=button), not a control; its height is the row · waive 72: the 7px top is the row padding of .vrow, measured on the row, not a filled box */
+/* Hallmark · waive 39b · .vrow is the whole video row with role=button, not a control · the row opens the video, its height is the row and its buttons inside stay 34 to 40px */
+/* Hallmark · waive 72 · the measured top is the padding of .vrow on the open row · the row is not a filled box, its text sits on the row rule with the row padding */
 @import url("./tokens.css");
 @import url("./base.css");
 
