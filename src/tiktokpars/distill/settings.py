@@ -36,6 +36,7 @@ DEFAULTS: dict[str, Any] = {
     "limit_poc": 3,
     "limit_distill": 150,
     "discover_every_min": 120,  # how often each watched channel is re-listed
+    "notify_max_age_days": 3,  # Telegram gets digs of videos at most this old (0 = any age)
     # Cosine at/above which two cards are «the same». bge-m3 on hand-made pairs
     # (tests/tiktokpars/fixtures/dedup_pairs.json): duplicates 0.72-0.90, related but
     # different ideas 0.38-0.73 -> 0.75 = no false merges; recheck with calibrate_dedup.

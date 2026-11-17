@@ -522,6 +522,7 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
         if video is None or card is None:
             raise LookupError(f"video {item.video_id} has no distill card to dig")
         info = _video_dict(video)
+        posted_at = video.posted_at
         profile = compact_profile(pipe.store.settings.data_dir, session)
         card_data = json.loads(card.json or "{}")
         headline = card.headline
@@ -550,7 +551,7 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
     if _complete(sessions, item, write):
         pipe.emit("dig_ready", video_id=item.video_id, headline=headline,
                   verdict=data.get("verdict"), url=info.get("url"),
-                  poc_worth=bool(data.get("poc_worth")))
+                  posted_at=posted_at, poc_worth=bool(data.get("poc_worth")))
 
 
 @register("poc")

@@ -1,38 +1,44 @@
-"""Telegram notifications for the pipeline: quota thresholds, finished digs, problems.
+"""What the pipeline tells the person, and where.
 
-Every message has an anti-spam key stored in ``notify_log`` (primary key), so the
-same event is sent at most once even if two processes see it at the same time.
-The quota never pauses anything -- these messages only inform.
+Telegram gets only results worth reading: a finished dig of a fresh video (short)
+and a finished prototype -- plus one message a day if the ``claude`` login breaks,
+because then nothing works until the person acts.
+
+Service events (a lane paused by the subscription limit, a daily limit reached,
+burn mode switched off) are not sent anywhere: they are stored as *notices* in
+``pipeline_settings`` and the web page shows the live ones in its status panel.
+
+Every Telegram message has an anti-spam key stored in ``notify_log`` (primary
+key), so the same message is sent at most once even if two processes see it.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import insert, select
+from sqlalchemy import insert
 from sqlalchemy.exc import IntegrityError
 
-from ..db.models import NotifyLog, QuotaSnapshot
+from ..db.models import NotifyLog, PipelineSetting
+from . import settings as cfg
 
 log = logging.getLogger("tiktokpars.notify")
 
-FIVE_HOUR_THRESHOLDS = (0.7, 0.9)
-SEVEN_DAY_THRESHOLDS = (0.8,)
-# "Use it or lose it": the weekly window resets within this time and is mostly unused.
-BURN_HINT_WITHIN = timedelta(hours=24)
-BURN_HINT_BELOW = 0.7
-
 Send = Callable[[str], bool]
 
+NOTICES = "notices"  # pipeline_settings key: {kind: {"text", "at", "until"}}
+DIG_TEXT_MAX = 280  # characters of the dig verdict in a Telegram message
+STAGE_LANE = {"transcribe": "whisper", "triage": "fast", "distill": "fast", "dig": "opus", "poc": "opus"}
 
 _ERROR_KINDS = (
     ("auth", re.compile(r"log ?in|/login|401|auth", re.IGNORECASE)),
     ("flag", re.compile(r"unknown option|error: option|unknown flag|not found: claude|no such file", re.IGNORECASE)),
-    ("rate", re.compile(r"429|rate.?limit|usage limit|hit your limit|rejected|overloaded", re.IGNORECASE)),
+    ("rate", re.compile(r"429|rate.?limit|usage limit|hit your limit|session limit|rejected|overloaded", re.IGNORECASE)),
     ("network", re.compile(r"ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|network", re.IGNORECASE)),
 )
 
@@ -45,26 +51,84 @@ def error_kind(error: str) -> str:
     return "other"
 
 
-def _hour(dt: datetime | None) -> str:
-    """Round a reset time to the hour: the CLI reports it with drifting seconds."""
-    if dt is None:
-        return "none"
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    rounded = (dt + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
-    return rounded.astimezone(UTC).strftime("%Y%m%dT%H")
+def _hm(dt: datetime) -> str:
+    return dt.astimezone().strftime("%H:%M")
 
 
-def _local(dt: datetime | None) -> str:
-    if dt is None:
-        return "?"
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt.astimezone().strftime("%d.%m %H:%M")
+def _next_midnight(now: datetime) -> datetime:
+    local = now.astimezone()
+    return (local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).astimezone(UTC)
+
+
+def _aware(value: Any) -> datetime | None:
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def short_text(text: str, limit: int = DIG_TEXT_MAX) -> str:
+    """The first sentences of ``text`` that fit in ``limit`` characters."""
+    text = " ".join((text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    if end >= limit // 3:
+        return cut[: end + 1]
+    return cut[: cut.rfind(" ")].rstrip(",;:—-") + "…"
+
+
+# --- notices for the web page ---------------------------------------------------
+
+
+def _read_notices(sessions: Any) -> dict[str, dict[str, str]]:
+    with sessions() as session:
+        row = session.get(PipelineSetting, NOTICES)
+        raw = row.value if row is not None else ""
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def set_notice(sessions: Any, kind: str, text: str, until: datetime,
+               now: datetime | None = None) -> None:
+    """Show ``text`` on the web page until ``until`` (one notice per kind, newest wins)."""
+    now = now or datetime.now(UTC)
+    data = _read_notices(sessions)
+    data[kind] = {"text": text, "at": now.isoformat(), "until": until.astimezone(UTC).isoformat()}
+    cfg._put(sessions, NOTICES, json.dumps(data, ensure_ascii=False))
+
+
+def clear_notice(sessions: Any, kind: str) -> None:
+    data = _read_notices(sessions)
+    if data.pop(kind, None) is not None:
+        cfg._put(sessions, NOTICES, json.dumps(data, ensure_ascii=False))
+
+
+def active_notices(sessions: Any, now: datetime | None = None) -> list[dict[str, str]]:
+    """Notices still to show, newest first."""
+    now = now or datetime.now(UTC)
+    rows = []
+    for kind, n in _read_notices(sessions).items():
+        until = _aware(n.get("until"))
+        if until is not None and until > now:
+            rows.append({"kind": kind, "text": n.get("text", ""), "at": n.get("at", "")})
+    return sorted(rows, key=lambda r: r["at"], reverse=True)
+
+
+_BURN_REASONS = {"cap": "окно заполнено до порога", "limit": "подписка упёрлась в лимит",
+                 "window": "окно сбросилось", "manual": "остановлено вручную"}
 
 
 class Notifications:
-    """Builds messages and sends each one once. ``send`` is e.g. ``Notifier.send``."""
+    """Turns pipeline events into web notices and (a few) Telegram messages."""
 
     def __init__(self, sessions: Any, send: Send | None) -> None:
         self.sessions = sessions
@@ -93,119 +157,70 @@ class Notifications:
             log.warning("notification %s was not delivered", key)
         return ok
 
-    # --- quota ----------------------------------------------------------------
+    # --- service events -> web notices -------------------------------------------
 
-    def quota(self, snap: QuotaSnapshot, now: datetime | None = None) -> list[str]:
-        """Check one snapshot against the thresholds; returns the keys sent."""
+    def notice(self, kind: str, now: datetime | None = None, **data: Any) -> bool:
+        """Keep the web notice for a service event up to date; True when ``kind`` is one."""
         now = now or datetime.now(UTC)
-        sent: list[str] = []
-        five, week = snap.five_hour, snap.seven_day
-        if five is not None:
-            crossed = [t for t in FIVE_HOUR_THRESHOLDS if five >= t]
-            if crossed:
-                window = _hour(snap.five_hour_resets_at)
-                # Mark lower thresholds too, so a jump 50% -> 95% sends one message.
-                for t in crossed[:-1]:
-                    self._mark(f"quota:5h:{window}:{int(t * 100)}")
-                key = f"quota:5h:{window}:{int(crossed[-1] * 100)}"
-                text = (
-                    f"⚠️ Квота Claude: 5-часовое окно заполнено на {five:.0%} "
-                    f"(сброс {_local(snap.five_hour_resets_at)}). Фон продолжает работать — "
-                    "если нужна квота для своей работы, удалите лишнее из очередей."
-                )
-                if self._once(key, text):
-                    sent.append(key)
-        if week is not None:
-            for t in SEVEN_DAY_THRESHOLDS:
-                if week >= t:
-                    key = f"quota:7d:{_hour(snap.seven_day_resets_at)}:{int(t * 100)}"
-                    text = (
-                        f"⚠️ Квота Claude: недельный лимит заполнен на {week:.0%} "
-                        f"(сброс {_local(snap.seven_day_resets_at)})."
-                    )
-                    if self._once(key, text):
-                        sent.append(key)
-            resets = snap.seven_day_resets_at
-            if resets is not None:
-                if resets.tzinfo is None:
-                    resets = resets.replace(tzinfo=UTC)
-                if timedelta(0) < resets - now <= BURN_HINT_WITHIN and week < BURN_HINT_BELOW:
-                    key = f"quota:burn:{_hour(resets)}"
-                    text = (
-                        f"🔥 До сброса недельной квоты Claude меньше суток ({_local(resets)}), "
-                        f"использовано {week:.0%}. Остаток сгорит — можно поставить ⭐ на карточки "
-                        "для раскопки или 🧪 для прототипа."
-                    )
-                    if self._once(key, text):
-                        sent.append(key)
-        return sent
-
-    # --- pipeline events --------------------------------------------------------
-
-    def on_event(self, kind: str, **data: Any) -> bool:
-        """Callback for the pipeline's ``on_event``; unknown kinds are ignored."""
-        now = data.get("now") or datetime.now(UTC)
-        hour = now.astimezone(UTC).strftime("%Y%m%dT%H")
         if kind == "system_error":
             err = str(data.get("error") or "ошибка")
             lane = data.get("lane", "?")
-            key = f"sys:{lane}:{error_kind(err)}:{hour}"
-            text = (
-                f"🛑 Конвейер видео: системная ошибка в полосе «{lane}» — {err[:300]}. "
-                "Полоса на паузе 10 мин, попытки не тратятся."
-            )
-            return self._once(key, text)
+            what = {"rate": "лимит подписки Claude", "auth": "claude не залогинен — нужен /login",
+                    "network": "нет сети"}.get(error_kind(err), err[:160])
+            set_notice(self.sessions, f"system_error:{lane}",
+                       f"⏸ Полоса «{lane}» ждёт с {_hm(now)}: {what}. Повтор каждые 10 мин.",
+                       until=now + timedelta(minutes=12), now=now)
+            return True
         if kind == "daily_limit":
             stage = data.get("stage", "?")
-            day = now.astimezone().strftime("%Y%m%d")
-            key = f"limit:{stage}:{day}"
-            text = (
-                f"⏸ Дневной лимит этапа «{stage}» исчерпан ({data.get('limit', '?')}). "
-                "Остальное продолжится после полуночи; ⭐ и 🧪 лимит обходят."
-            )
-            return self._once(key, text)
-        if kind == "dig_ready":
-            video_id = data.get("video_id", "?")
-            headline = data.get("headline") or ""
-            verdict = data.get("verdict") or ""
-            url = data.get("url") or ""
-            text = f"🔎 Раскопка готова: {headline}\n\n{verdict[:1500]}\n\n{url}".strip()
-            return self._once(f"dig:{video_id}", text)
-        if kind == "burn_started":
-            until = data.get("until") or ""
-            auto = "🌙 Ночной автозапуск: " if data.get("auto") else ""
-            return self._once(f"burn:start:{until}", (
-                f"{auto}🔥 Режим «жечь» включён до {_local(datetime.fromisoformat(until)) if until else '?'}"
-                f" или до {float(data.get('cap') or 1):.0%} 5-часового окна: раскопки Opus, "
-                "старые видео каналов и прототипы без лимитов."))
+            set_notice(self.sessions, f"daily_limit:{stage}",
+                       f"⏸ Дневной лимит «{stage}» ({data.get('limit', '?')}) исчерпан — дальше после полуночи.",
+                       until=_next_midnight(now), now=now)
+            return True
         if kind == "burn_done":
-            reason = {"cap": "окно заполнено до порога", "limit": "подписка упёрлась в лимит",
-                      "window": "окно сбросилось", "manual": "остановлено вручную"}.get(
-                          data.get("reason"), data.get("reason") or "")
-            return self._once(f"burn:done:{hour}", f"🧯 Режим «жечь» выключен: {reason}.")
-        if kind == "poc_ready":
-            video_id = data.get("video_id", "?")
-            text = (f"🧪 Прототип готов: {data.get('headline') or ''}\n"
-                    f"cd {data.get('path', '')} && python3 server.py")
-            return self._once(f"poc:{video_id}", text)
+            reason = _BURN_REASONS.get(data.get("reason"), data.get("reason") or "")
+            set_notice(self.sessions, "burn", f"🧯 «Жечь» выключен в {_hm(now)}: {reason}.",
+                       until=now + timedelta(hours=1), now=now)
+            return True
+        if kind == "burn_started":
+            clear_notice(self.sessions, "burn")  # the live burn line replaces it
+            return True
+        if kind == "item_processed":
+            # Work went through, so the lane that was paused runs again.
+            clear_notice(self.sessions, f"system_error:{STAGE_LANE.get(data.get('stage'), '?')}")
+            return True
         return False
 
+    # --- results -> Telegram -------------------------------------------------------
 
-    def latest_quota(self, now: datetime | None = None) -> list[str]:
-        """Check the newest quota snapshot (written by every ``claude -p`` call)."""
-        with self.sessions() as session:
-            snap = session.scalars(
-                select(QuotaSnapshot).order_by(QuotaSnapshot.ts.desc()).limit(1)
-            ).first()
-        return self.quota(snap, now=now) if snap is not None else []
+    def on_event(self, kind: str, **data: Any) -> bool:
+        """Send the Telegram message for ``kind`` if it has one; True if sent now."""
+        now = data.get("now") or datetime.now(UTC)
+        if kind == "system_error" and error_kind(str(data.get("error"))) == "auth":
+            day = now.astimezone().strftime("%Y%m%d")
+            return self._once(f"sys:auth:{day}",
+                              "🛑 Конвейер видео стоит: claude не залогинен. Запусти `claude` и сделай /login.")
+        if kind == "dig_ready":
+            posted = _aware(data.get("posted_at"))
+            max_days = cfg.get(self.sessions, "notify_max_age_days")
+            if posted is not None and max_days and now - posted > timedelta(days=max_days):
+                return False  # an old video: its dig stays on the site only
+            parts = (f"🔎 {data.get('headline') or ''}".rstrip(),
+                     short_text(data.get("verdict") or ""), data.get("url") or "")
+            return self._once(f"dig:{data.get('video_id', '?')}", "\n\n".join(p for p in parts if p))
+        if kind == "poc_ready":
+            return self._once(f"poc:{data.get('video_id', '?')}", (
+                f"🧪 Прототип готов: {data.get('headline') or ''}\n"
+                f"cd {data.get('path', '')} && python3 server.py"))
+        return False
 
     def handle(self, kind: str, **data: Any) -> None:
-        """The pipeline's ``on_event``: log, notify, and re-check the quota after work."""
+        """The pipeline's ``on_event``: log, keep the web notices, send results."""
         log.info("event %s %s", kind, {k: v for k, v in data.items() if k != "now"})
-        if self.send is None:
-            return
-        if kind in ("item_processed", "system_error"):
-            self.latest_quota()
+        try:
+            self.notice(kind, **data)
+        except Exception as exc:  # noqa: BLE001 - a notice must never stop the pipeline
+            log.warning("notice %s failed: %s", kind, exc)
         self.on_event(kind, **data)
 
 

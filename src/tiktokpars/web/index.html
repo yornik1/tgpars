@@ -70,7 +70,9 @@ h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: v
 /* feed */
 .status { margin-bottom: 14px; }
 .sline { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 9px 14px; font-size: 13px; }
-.sline + .sline { border-top: 1px solid var(--line); }
+.sline:not([hidden]) + .sline { border-top: 1px solid var(--line); }
+.sline[hidden] { display: none; }
+#sline0 { flex-direction: column; align-items: flex-start; gap: 2px; }
 .sline .grow { flex: 1; min-width: 200px; }
 .sline.warn { color: var(--warn); }
 .sline.burning { background: #22170d; }
@@ -229,7 +231,7 @@ dialog.wide { max-width: 980px; }
 <main>
 <!-- ===== ЛЕНТА ===== -->
 <section id="tab-feed" hidden>
-  <div class="panel status" id="status"><div class="sline" id="sline1">…</div><div class="sline" id="sline2"></div></div>
+  <div class="panel status" id="status"><div class="sline warn" id="sline0" hidden></div><div class="sline" id="sline1">…</div><div class="sline" id="sline2"></div></div>
   <div class="panel onboard" id="onboard" hidden>
     <div id="onboard-text"></div>
     <form class="row" id="onboard-form" style="margin-top:8px"><input type="text" id="onboard-input" placeholder="@имя или ссылка TikTok / YouTube" style="flex:1;min-width:200px"><button class="btn primary">+ Добавить канал</button></form>
@@ -607,6 +609,10 @@ function renderStatus() {
     line1 = ov.channels.length ? `Всё разобрано · новые видео проверяю ${esc(every(ov.discover_every_min))}`
       : "Каналов в ленте пока нет — добавьте во вкладке «Каналы»";
   }
+  // Service events (limit pauses, daily limits, why «жечь» stopped) live here, not in Telegram.
+  const notes = ov.notices || [];
+  $("#sline0").hidden = !notes.length;
+  $("#sline0").innerHTML = notes.map((n) => `<div>${esc(n.text)}</div>`).join("");
   $("#sline1").className = "sline " + cls1;
   $("#sline1").innerHTML = `<span class="grow">${line1}${errs}</span>${all}`;
   let line2;
@@ -1470,6 +1476,7 @@ const SETTINGS = [
   ["today_limit", "Сколько новых находок показывать", "одна карточка на группу похожих", "1"],
   ["dig_threshold", "Сама проверять в вебе карточки от оценки", "0–10; ниже — только по кнопке 🔎", "0.5"],
   ["discover_every_min", "Проверять каналы на новые видео раз в N минут", "не чаще раза в 10 минут — риск бана TikTok", "10"],
+  ["notify_max_age_days", "В Telegram — раскопки видео не старше, дней", "старые остаются только на сайте; 0 = любые", "1"],
   ["Сколько тратить в сутки"],
   ["limit_distill", "Разборов видео (Sonnet)", "≈3 тыс. токенов на видео; 0 = без лимита", "1"],
   ["limit_dig", "Проверок в вебе (Opus)", "0 = без лимита", "1"],

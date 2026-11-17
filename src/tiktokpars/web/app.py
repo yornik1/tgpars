@@ -42,7 +42,7 @@ from ..db.models import (
     as_utc,
     iso_utc,
 )
-from ..distill import burn, feed, pipeline, queue
+from ..distill import burn, feed, notify, pipeline, queue
 from ..distill import settings as cfg
 from ..distill.profile import read_profile, write_profile
 from ..distill.prompts import CATEGORY_LABELS
@@ -942,6 +942,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "unprocessed": sum(c["unprocessed"] for c in channels),
             "last_discover_at": iso_utc(last),
             "discover_every_min": cfg.get(sessions, "discover_every_min"),
+            "notices": notify.active_notices(sessions),
         }
 
     @app.get("/api/burn/plan")
