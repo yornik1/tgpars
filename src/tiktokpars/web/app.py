@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal
@@ -42,7 +42,8 @@ from ..db.models import (
     as_utc,
     iso_utc,
 )
-from ..distill import burn, feed, notify, pipeline, queue
+from ..distill import burn, feed, pipeline, queue
+from ..distill.notify import error_kind
 from ..distill import settings as cfg
 from ..distill.profile import read_profile, write_profile
 from ..distill.prompts import CATEGORY_LABELS
@@ -212,6 +213,43 @@ def quota_json(session: Session) -> dict[str, Any] | None:
         "five_hour_resets_at": iso_utc(snap.five_hour_resets_at),
         "seven_day_resets_at": iso_utc(snap.seven_day_resets_at),
     }
+
+
+_LANE_WHY = {"rate": "лимит подписки Claude", "auth": "claude не залогинен — нужен /login",
+             "network": "нет сети"}
+_BURN_STOP_WHY = {"cap": "окно заполнено до порога", "limit": "подписка упёрлась в лимит",
+                  "window": "окно сбросилось", "night": "ночь закончилась", "manual": "остановлено вручную"}
+BURN_STOP_SHOWN = timedelta(hours=1)
+
+
+def _hm(dt: datetime) -> str:
+    return dt.astimezone().strftime("%H:%M")
+
+
+def notices_json(sessions: Any, burn_state: dict[str, Any],
+                 now: datetime | None = None) -> list[dict[str, str]]:
+    """Service events for the status panel, read from their owners (not sent to Telegram)."""
+    now = now or datetime.now(UTC)
+    rows = []
+    for p in pipeline.lane_pauses(sessions, now):
+        why = _LANE_WHY.get(error_kind(p["error"]), p["error"][:160])
+        rows.append({"kind": f"lane:{p['lane']}",
+                     "text": f"⏸ Полоса «{p['lane']}» ждёт до {_hm(p['until'])}: {why}."})
+    with sessions() as session:
+        limited = session.execute(
+            select(PipelineItem.stage, func.count())
+            .where(PipelineItem.status == "queued", PipelineItem.error == pipeline.DAILY_LIMIT_REASON,
+                   PipelineItem.next_attempt_at > now)
+            .group_by(PipelineItem.stage)).all()
+    for stage, n in limited:
+        rows.append({"kind": f"limit:{stage}",
+                     "text": f"⏸ Дневной лимит «{stage}» исчерпан: {n} ждут полуночи."})
+    stop = burn_state.get("last_stop")
+    if stop and now - datetime.fromisoformat(stop["at"]) < BURN_STOP_SHOWN:
+        at = datetime.fromisoformat(stop["at"])
+        why = _BURN_STOP_WHY.get(stop["reason"], stop["reason"] or "")
+        rows.append({"kind": "burn", "text": f"🧯 «Жечь» выключен в {_hm(at)}: {why}."})
+    return rows
 
 
 def worker_json(sessions: Any) -> dict[str, Any]:
@@ -928,21 +966,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/overview")
     def overview() -> dict[str, Any]:
         """Everything the two status lines of «Лента» need, in one request."""
+        burn_state = burn.status(sessions)
         with sessions() as session:
             quota = quota_json(session)
             channels = channel_progress(session)
             running = running_json(session)
+        notices = notices_json(sessions, burn_state)
         counts = queue.counts(sessions)
         waiting = sum(row.get("queued", 0) for row in counts.values())
         errors = sum(row.get("error", 0) for row in counts.values())
         last = cfg.get_time(sessions, cfg.LAST_DISCOVER_AT)
         return {
-            **worker_json(sessions), "quota": quota, "burn": burn.status(sessions),
+            **worker_json(sessions), "quota": quota, "burn": burn_state,
             "channels": channels, "running": running, "waiting": waiting, "errors": errors,
             "unprocessed": sum(c["unprocessed"] for c in channels),
             "last_discover_at": iso_utc(last),
             "discover_every_min": cfg.get(sessions, "discover_every_min"),
-            "notices": notify.active_notices(sessions),
+            "notices": notices,
         }
 
     @app.get("/api/burn/plan")
@@ -961,7 +1001,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/burn/stop")
     def burn_stop() -> dict[str, Any]:
         was_on = burn.is_active(sessions)
-        burn.stop_manual(sessions)
+        burn.stop(sessions)
         if was_on:
             events()("burn_done", reason="manual")
         return burn.status(sessions)

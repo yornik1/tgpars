@@ -6,13 +6,7 @@ import pytest
 
 from tiktokpars.db.session import create_db_engine, init_db, make_session_factory
 from tiktokpars.distill import settings as cfg
-from tiktokpars.distill.notify import (
-    Notifications,
-    active_notices,
-    error_kind,
-    short_text,
-    telegram_send,
-)
+from tiktokpars.distill.notify import Notifications, error_kind, short_text, telegram_send
 
 NOW = datetime.now(UTC)
 RATE = "You've hit your session limit · resets 8:30pm (Europe/Kiev) (exit 1) api_error_status=429"
@@ -40,23 +34,6 @@ def test_service_events_never_reach_telegram(sent):
     n.handle("item_processed", stage="distill", video_id="v", now=NOW)
     n.handle("card_ready", video_id="v", now=NOW)
     assert box == []
-
-
-def test_service_events_become_live_notices(sent):
-    n, _ = sent
-    n.handle("system_error", lane="opus", error=RATE, now=NOW)
-    n.handle("burn_done", reason="limit", now=NOW)
-    texts = [x["text"] for x in active_notices(n.sessions, NOW)]
-    assert any("«opus»" in t and "лимит подписки" in t for t in texts)
-    assert any("подписка упёрлась в лимит" in t for t in texts)
-    # The pause notice expires, and finished work in that lane clears it at once.
-    assert not [x for x in active_notices(n.sessions, NOW + timedelta(minutes=13))
-                if x["kind"] == "system_error:opus"]
-    n.handle("item_processed", stage="dig", video_id="v", now=NOW)
-    assert "system_error:opus" not in {x["kind"] for x in active_notices(n.sessions, NOW)}
-    # A new burn replaces the «burn stopped» notice with the live burn line.
-    n.handle("burn_started", until=(NOW + timedelta(hours=2)).isoformat(), cap=1.0, now=NOW)
-    assert "burn" not in {x["kind"] for x in active_notices(n.sessions, NOW)}
 
 
 def test_auth_error_goes_to_telegram_once_a_day(sent):
@@ -106,8 +83,6 @@ def test_silent_without_token(tmp_path):
     n = Notifications(make_session_factory(engine), None)
     assert not n.enabled
     assert not n.on_event("dig_ready", video_id="v1", now=NOW)
-    n.handle("system_error", lane="fast", error=RATE, now=NOW)  # notices work without Telegram
-    assert active_notices(n.sessions, NOW)
 
 
 def test_make_event_handler_is_silent_without_token(tmp_path):

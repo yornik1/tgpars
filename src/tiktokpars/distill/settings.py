@@ -97,7 +97,15 @@ def get_all(sessions: Sessions) -> dict[str, Any]:
             for key, default in DEFAULTS.items()}
 
 
-def _put(sessions: Sessions, key: str, value: str) -> None:
+def get_raw(sessions: Sessions, key: str) -> str | None:
+    """The stored text of any key (runtime marks too), None when absent."""
+    with sessions() as session:
+        row = session.get(PipelineSetting, key)
+    return None if row is None else row.value
+
+
+def put_raw(sessions: Sessions, key: str, value: str) -> None:
+    """Store text under any key (runtime marks; settings go through ``set_value``)."""
     with sessions() as session:
         row = session.get(PipelineSetting, key)
         if row is None:
@@ -113,7 +121,7 @@ def set_value(sessions: Sessions, key: str, value: Any) -> Any:
         raise KeyError(f"unknown setting {key!r}; expected one of {sorted(DEFAULTS)}")
     parsed = _convert(key, value)
     check(key, parsed)
-    _put(sessions, key, str(parsed))
+    put_raw(sessions, key, str(parsed))
     return parsed
 
 
@@ -130,4 +138,4 @@ def get_time(sessions: Sessions, key: str) -> datetime | None:
 
 
 def set_time(sessions: Sessions, key: str, value: datetime | None = None) -> None:
-    _put(sessions, key, (value or datetime.now(UTC)).astimezone(UTC).isoformat())
+    put_raw(sessions, key, (value or datetime.now(UTC)).astimezone(UTC).isoformat())

@@ -477,6 +477,8 @@ def test_system_error_pauses_lane_without_burning_attempts(env, monkeypatch):
     assert pipe.lane_paused("whisper") == 0
     assert [k for k, _ in events] == ["system_error"]
     assert events[0][1]["lane"] == "fast"
+    paused = pipeline.lane_pauses(store.sessions)  # stored for the web page
+    assert [p["lane"] for p in paused] == ["fast"] and "login" in paused[0]["error"].lower()
 
 
 def test_item_error_is_retried_then_errors(env, monkeypatch):

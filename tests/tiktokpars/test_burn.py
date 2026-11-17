@@ -17,10 +17,10 @@ from tiktokpars.distill import settings as cfg
 NOW = datetime.now(UTC)
 
 
-def _quota(store, five, resets_in=timedelta(hours=3)):
+def _quota(store, five, resets_in=timedelta(hours=3), week=0.3, resets_at=None):
     with store.sessions() as session:
-        session.add(QuotaSnapshot(ts=datetime.now(UTC), five_hour=five, seven_day=0.3,
-                                  five_hour_resets_at=NOW + resets_in))
+        session.add(QuotaSnapshot(ts=datetime.now(UTC), five_hour=five, seven_day=week,
+                                  five_hour_resets_at=resets_at or NOW + resets_in))
         session.commit()
 
 
@@ -48,6 +48,7 @@ def test_start_without_quota_uses_five_hours(env):  # noqa: F811
 
 
 def test_tick_off_does_nothing(env):  # noqa: F811
+    cfg.set_value(env.store.sessions, "auto_burn", 0)  # no night auto start in this test
     _add_video(env.store, "a")
     _card(env.store, "a")
     assert burn.tick(env.store, lambda *a, **k: None) == "off"
@@ -268,21 +269,14 @@ def _local(hour, minute=0, days=0):
     return base.astimezone(UTC)
 
 
-def _snap(store, five, week=0.3, resets_at=None):
-    with store.sessions() as session:
-        session.add(QuotaSnapshot(ts=datetime.now(UTC), five_hour=five, seven_day=week,
-                                  five_hour_resets_at=resets_at))
-        session.commit()
-
-
 def test_auto_start_at_night_without_window_ends_at_night_end(env):  # noqa: F811
     s, events = env.store.sessions, []
     now = _local(2)
-    _snap(env.store, 0.9, resets_at=now - timedelta(hours=1))  # last window closed
+    _quota(env.store, 0.9, resets_at=now - timedelta(hours=1))  # last window closed
     assert burn.auto_start(s, lambda k, **d: events.append((k, d)), now=now) == "auto:started"
     assert burn.is_active(s, now)
     assert burn.until(s) == _local(7)  # 5 h from 02:00, inside the night
-    assert events[0][0] == "burn_started" and events[0][1]["auto"] is True
+    assert events[0][0] == "burn_started" and burn.status(s, now)["ends_by"] == "window"
 
 
 def test_auto_start_caps_at_night_end(env):  # noqa: F811
@@ -303,16 +297,16 @@ def test_auto_start_not_by_day_or_when_disabled(env):  # noqa: F811
 def test_auto_start_skips_full_window_and_full_week(env):  # noqa: F811
     s = env.store.sessions
     now = _local(2)
-    _snap(env.store, 1.0, resets_at=now + timedelta(hours=1))
+    _quota(env.store, 1.0, resets_at=now + timedelta(hours=1))
     assert burn.auto_start(s, lambda *a, **k: None, now=now) == "auto:full"
-    _snap(env.store, 0.1, week=0.85, resets_at=now + timedelta(hours=1))
+    _quota(env.store, 0.1, week=0.85, resets_at=now + timedelta(hours=1))
     assert burn.auto_start(s, lambda *a, **k: None, now=now) == "auto:week"
 
 
 def test_auto_start_burns_open_window_left_over(env):  # noqa: F811
     s = env.store.sessions
     now = _local(1)
-    _snap(env.store, 0.3, resets_at=now + timedelta(hours=2))
+    _quota(env.store, 0.3, resets_at=now + timedelta(hours=2))
     assert burn.auto_start(s, lambda *a, **k: None, now=now) == "auto:started"
     assert burn.until(s) == now + timedelta(hours=2)
 
@@ -321,7 +315,7 @@ def test_manual_stop_at_night_keeps_auto_off_until_morning(env):  # noqa: F811
     s = env.store.sessions
     now = _local(3)
     burn.auto_start(s, lambda *a, **k: None, now=now)
-    burn.stop_manual(s, now=now)
+    burn.stop(s, now=now)
     assert burn.auto_start(s, lambda *a, **k: None, now=now + timedelta(minutes=5)) == "auto:stopped"
     assert burn.auto_start(s, lambda *a, **k: None, now=_local(0, days=1)) == "auto:started"
 
@@ -334,3 +328,20 @@ def test_night_crossing_midnight_and_late_start(env):  # noqa: F811
     assert burn.night_end(s, _local(3)) == _local(7)
     assert burn.night_end(s, _local(12)) is None
     assert burn.auto_start(s, lambda *a, **k: None, now=_local(6, 45)) == "auto:late"
+
+
+def test_tick_starts_by_itself_at_night(env):  # noqa: F811
+    events = []
+    assert burn.tick(env.store, lambda k, **d: events.append(k), now=_local(2)) != "off"
+    assert events == ["burn_started"]
+    assert burn.tick(env.store, lambda *a, **k: None, now=_local(14)) == "off"  # day: no new start
+
+
+def test_stop_reason_is_kept_and_night_end_is_reported(env):  # noqa: F811
+    s, reasons = env.store.sessions, []
+    burn.auto_start(s, lambda *a, **k: None, now=_local(5))  # capped at 08:00 -> ends by night
+    assert burn.status(s, _local(5))["ends_by"] == "night"
+    assert burn.expire(s, lambda k, **d: reasons.append(d["reason"]), now=_local(8, 1))
+    assert reasons == ["night"]
+    last = burn.status(s, _local(8, 1))["last_stop"]
+    assert last["reason"] == "night" and datetime.fromisoformat(last["at"]) == _local(8, 1)

@@ -20,6 +20,10 @@ or not yet full, the daemon starts burn by itself. Its first ``claude`` call ope
 a fresh window, so tokens that would expire unused overnight go to digs and old
 videos. An auto burn ends at the end of the night at the latest, so the day keeps
 what is left of the window. A manual stop at night keeps it off until morning.
+:func:`tick` does the auto start itself, so the daemon only calls ``expire`` and ``tick``.
+
+Why and when the last burn stopped is kept (``burn_stop_reason`` / ``burn_stopped_at``)
+for the web page and for the «manual stop at night» rule.
 """
 
 from __future__ import annotations
@@ -36,7 +40,6 @@ from ..db.models import (
     Analysis,
     Feedback,
     PipelineItem,
-    PipelineSetting,
     QuotaSnapshot,
     Video,
     WatchedChannel,
@@ -58,7 +61,9 @@ REFILL_WHEN_BELOW = 2  # keep at least this many items waiting in a lane
 REFILL_BATCH = 4
 DEEP_LISTING = 60  # videos per channel for the once-per-burn deeper listing
 BURN_PRIORITY = 20
-AUTO_OFF = "burn_auto_off_until"  # a manual stop at night: no auto burn before this
+STOP_REASON = "burn_stop_reason"  # cap | limit | window | night | manual
+STOPPED_AT = "burn_stopped_at"
+ENDS_BY = "burn_ends_by"  # what will end the running burn: "window" or "night"
 AUTO_MIN_LEFT = timedelta(minutes=30)  # do not auto-start this close to the night's end
 
 EventFn = Callable[..., None]
@@ -100,6 +105,9 @@ def status(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
         "started_at": started.isoformat() if started else None,
         "cap": cfg.get(sessions, "burn_cap"),
         "steps": list(steps(sessions)),
+        "ends_by": cfg.get_raw(sessions, ENDS_BY) if active else None,
+        "last_stop": None if active or not (stopped := cfg.get_time(sessions, STOPPED_AT)) else {
+            "reason": cfg.get_raw(sessions, STOP_REASON), "at": stopped.isoformat()},
         "five_hour": snap.five_hour if snap else None,
         # Progress since the start: videos turned into cards, web checks, prototypes.
         "progress": {
@@ -120,9 +128,7 @@ def is_active(sessions: Any, now: datetime | None = None) -> bool:
 
 def steps(sessions: Any) -> tuple[str, ...]:
     """The steps of the current burn; all of them when none were saved."""
-    with sessions() as session:
-        row = session.get(PipelineSetting, STEPS)
-        raw = row.value if row is not None else ""
+    raw = cfg.get_raw(sessions, STEPS) or ""
     chosen = tuple(s for s in ALL_STEPS if s in raw.split(","))
     return chosen or ALL_STEPS
 
@@ -139,26 +145,24 @@ def start(sessions: Any, now: datetime | None = None,
     unknown = set(chosen or ()) - set(ALL_STEPS)
     if unknown:
         raise ValueError(f"unknown burn steps {sorted(unknown)}; expected {ALL_STEPS}")
-    value = ",".join(s for s in ALL_STEPS if s in (chosen or ALL_STEPS))
-    with sessions() as session:
-        row = session.get(PipelineSetting, STEPS)
-        if row is None:
-            session.add(PipelineSetting(key=STEPS, value=value))
-        else:
-            row.value = value
-        session.commit()
+    cfg.put_raw(sessions, STEPS, ",".join(s for s in ALL_STEPS if s in (chosen or ALL_STEPS)))
     snap = latest_quota(sessions)
     reset = as_utc(snap.five_hour_resets_at) if snap else None
     end = reset if reset and now < reset <= now + WINDOW else now + WINDOW
-    if until_max is not None:
-        end = min(end, until_max)
+    ends_by = "window"
+    if until_max is not None and until_max < end:
+        end, ends_by = until_max, "night"
+    cfg.put_raw(sessions, ENDS_BY, ends_by)
     cfg.set_time(sessions, UNTIL, end)
     cfg.set_time(sessions, STARTED, now)
     return status(sessions, now)
 
 
-def stop(sessions: Any) -> None:
+def stop(sessions: Any, reason: str = "manual", now: datetime | None = None) -> None:
+    """Switch burn off and remember why (cap | limit | window | night | manual)."""
     cfg.set_time(sessions, UNTIL, datetime(1970, 1, 1, tzinfo=UTC))
+    cfg.put_raw(sessions, STOP_REASON, reason)
+    cfg.set_time(sessions, STOPPED_AT, now)
 
 
 def night_end(sessions: Any, now: datetime | None = None) -> datetime | None:
@@ -181,14 +185,6 @@ def night_end(sessions: Any, now: datetime | None = None) -> datetime | None:
     return end.astimezone(UTC)
 
 
-def stop_manual(sessions: Any, now: datetime | None = None) -> None:
-    """Stop by the person: at night this also keeps auto burn off until morning."""
-    stop(sessions)
-    end = night_end(sessions, now)
-    if end is not None:
-        cfg.set_time(sessions, AUTO_OFF, end)
-
-
 def auto_start(sessions: Any, emit: EventFn, now: datetime | None = None) -> str:
     """Start burn by itself at night when the window is closed or not yet full.
 
@@ -202,9 +198,10 @@ def auto_start(sessions: Any, emit: EventFn, now: datetime | None = None) -> str
         return "auto:day"
     if is_active(sessions, now):
         return "auto:active"
-    off = cfg.get_time(sessions, AUTO_OFF)
-    if off is not None and off > now:
-        return "auto:stopped"
+    stopped = cfg.get_time(sessions, STOPPED_AT)
+    if (stopped is not None and cfg.get_raw(sessions, STOP_REASON) == "manual"
+            and night_end(sessions, stopped) == end):
+        return "auto:stopped"  # stopped by hand this night: leave it off until morning
     if end - now < AUTO_MIN_LEFT:
         return "auto:late"
     snap = latest_quota(sessions)
@@ -216,7 +213,7 @@ def auto_start(sessions: Any, emit: EventFn, now: datetime | None = None) -> str
         if window_open and snap.five_hour is not None and snap.five_hour >= cfg.get(sessions, "burn_cap"):
             return "auto:full"
     state = start(sessions, now, chosen=steps(sessions), until_max=end)
-    emit("burn_started", until=state["until"], cap=state["cap"], auto=True)
+    emit("burn_started", until=state["until"], cap=state["cap"])
     return "auto:started"
 
 
@@ -312,37 +309,30 @@ def queue_older_videos(sessions: Any, limit: int = REFILL_BATCH,
 def list_deeper(store: service.Store, burn_id: str) -> int:
     """Once per burn: list more of each watched channel so there is old material."""
     sessions = store.sessions
+    if cfg.get_raw(sessions, LISTED) == burn_id:
+        return 0
     with sessions() as session:
-        row = session.get(PipelineSetting, LISTED)
-        if row is not None and row.value == burn_id:
-            return 0
         channels = [(w.platform, w.username) for w in session.scalars(select(WatchedChannel))]
     for platform, username in channels:
         try:
             service.collect_channel(store, Channel(platform, username), limit=DEEP_LISTING)
         except Exception as exc:  # noqa: BLE001 - one blocked channel must not stop the burn
             log.warning("burn: deeper listing of %s:%s failed: %s", platform, username, exc)
-    with sessions() as session:
-        row = session.get(PipelineSetting, LISTED)
-        if row is None:
-            session.add(PipelineSetting(key=LISTED, value=burn_id))
-        else:
-            row.value = burn_id
-        session.commit()
+    cfg.put_raw(sessions, LISTED, burn_id)
     return len(channels)
 
 
 def tick(store: service.Store, emit: EventFn, now: datetime | None = None) -> str:
-    """One step of burn mode. Returns what happened (for logs and tests)."""
+    """One step of burn mode (night auto start included). Returns what happened."""
     sessions = store.sessions
     now = now or datetime.now(UTC)
-    end = until(sessions)
-    if not end or end <= now:
+    if not is_active(sessions, now) and auto_start(sessions, emit, now) != "auto:started":
         return "off"
+    end = until(sessions)
     snap = latest_quota(sessions)
     cap = cfg.get(sessions, "burn_cap")
     if snap is not None and snap.five_hour is not None and snap.five_hour >= cap:
-        stop(sessions)
+        stop(sessions, "cap", now)
         emit("burn_done", reason="cap", five_hour=snap.five_hour)
         return "done:cap"
     chosen = steps(sessions)
@@ -365,7 +355,8 @@ def expire(sessions: Any, emit: EventFn, now: datetime | None = None) -> bool:
     now = now or datetime.now(UTC)
     end = until(sessions)
     if end and datetime(1970, 1, 2, tzinfo=UTC) < end <= now:
-        stop(sessions)
-        emit("burn_done", reason="window")
+        reason = cfg.get_raw(sessions, ENDS_BY) or "window"
+        stop(sessions, reason, now)
+        emit("burn_done", reason=reason)
         return True
     return False

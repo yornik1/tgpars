@@ -92,6 +92,9 @@ FRESH_WINDOW = timedelta(days=2)  # posted at most this long before the channel 
 SYSTEM_PAUSE_S = 600
 DISCOVER_RETRY = timedelta(minutes=10)
 DAILY_LIMIT_REASON = "дневной лимит"
+# A lane paused by a system error, for the web page (the pause itself is in memory).
+LANE_PAUSED_UNTIL = "lane_paused_until:"  # + lane -> ISO time
+LANE_PAUSE_ERROR = "lane_pause_error:"  # + lane -> error text
 
 EventFn = Callable[..., None]
 Handler = Callable[["Pipeline", PipelineItem], None]
@@ -115,6 +118,18 @@ def log_event(kind: str, **data: Any) -> None:
     log.warning("event %s %s", kind, json.dumps(data, ensure_ascii=False, default=str))
 
 
+
+
+def lane_pauses(sessions: Any, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Lanes paused right now by a system error: ``[{lane, until, error}]``."""
+    now = now or datetime.now(UTC)
+    rows = []
+    for lane in LANES:
+        until = cfg.get_time(sessions, LANE_PAUSED_UNTIL + lane)
+        if until is not None and until > now:
+            rows.append({"lane": lane, "until": until,
+                         "error": cfg.get_raw(sessions, LANE_PAUSE_ERROR + lane) or ""})
+    return rows
 
 
 def local_midnight(day: date) -> datetime:
@@ -621,6 +636,7 @@ class Pipeline:
         self.handlers: dict[str, Handler] = dict(HANDLERS)
         self.stop = threading.Event()
         self.paused_until: dict[str, float] = {}
+        self._pause_shown: set[str] = set()  # lanes whose pause is stored for the web page
         self._limit_noticed: set[tuple[str, date]] = set()
         self._discover_retry: dict[int, datetime] = {}
         self._lock = threading.Lock()
@@ -675,19 +691,26 @@ class Pipeline:
         if handler is None:
             queue.finish(sessions, item.id, "error", f"нет обработчика этапа {item.stage}")
             return
+        lane = STAGE_LANE.get(item.stage, item.stage)
         try:
             handler(self, item)
+            if lane in self._pause_shown:  # the lane works again: drop its pause from the web page
+                self._pause_shown.discard(lane)
+                cfg.set_time(sessions, LANE_PAUSED_UNTIL + lane)
             self.emit("item_processed", stage=item.stage, video_id=item.video_id)
         except SystemFailure as exc:
-            lane = STAGE_LANE.get(item.stage, item.stage)
             queue.fail(sessions, item.id, str(exc), system=True)
             self.paused_until[lane] = _time.monotonic() + self.system_pause
+            cfg.set_time(sessions, LANE_PAUSED_UNTIL + lane,
+                         datetime.now(UTC) + timedelta(seconds=self.system_pause))
+            cfg.put_raw(sessions, LANE_PAUSE_ERROR + lane, str(exc)[:300])
+            self._pause_shown.add(lane)
             log.error("system error in %s (lane %s paused %ds): %s",
                       item.stage, lane, self.system_pause, exc)
             self.emit("system_error", stage=item.stage, lane=lane, video_id=item.video_id,
                       error=str(exc))
             if burn.is_active(sessions) and error_kind(str(exc)) == "rate":
-                burn.stop(sessions)
+                burn.stop(sessions, "limit")
                 self.emit("burn_done", reason="limit")
         except Exception as exc:  # noqa: BLE001 - an item's failure must not kill the lane
             error = f"{type(exc).__name__}: {exc}"
@@ -754,8 +777,6 @@ class Pipeline:
                 log.error("discover failed: %s", exc)
             try:
                 if not burn.expire(self.store.sessions, self.emit):
-                    if burn.auto_start(self.store.sessions, self.emit) == "auto:started":
-                        log.info("burn: night auto start")
                     state = burn.tick(self.store, self.emit)
                     if state != "off":
                         log.info("burn: %s", state)

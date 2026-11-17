@@ -860,3 +860,26 @@ def test_enqueue_chosen_videos(tmp_path, monkeypatch):
     assert _stage(client, "v0", "transcribe") == "queued"
     assert client.post("/api/queues/enqueue", json={"ids": ["v0"]}).json() == {"queued": 0}
     assert client.post("/api/queues/enqueue", json={"ids": ["nope"]}).status_code == 404
+
+
+def test_overview_notices_come_from_their_owners(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from tiktokpars.distill import burn, pipeline, queue
+    from tiktokpars.distill import settings as cfg
+
+    client = _feed_client(tmp_path, monkeypatch)
+    sessions = client.app.state.store.sessions
+    assert client.get("/api/overview").json()["notices"] == []
+    now = datetime.now(UTC)
+    cfg.set_time(sessions, pipeline.LANE_PAUSED_UNTIL + "opus", now + timedelta(minutes=10))
+    cfg.put_raw(sessions, pipeline.LANE_PAUSE_ERROR + "opus", "You've hit your session limit (429)")
+    item = queue.enqueue(sessions, "v1", "dig")
+    queue.claim(sessions, "dig")
+    queue.defer(sessions, item, now + timedelta(hours=3), pipeline.DAILY_LIMIT_REASON)
+    burn.start(sessions)
+    burn.stop(sessions, "limit")
+    texts = [n["text"] for n in client.get("/api/overview").json()["notices"]]
+    assert any("«opus»" in x and "лимит подписки" in x for x in texts)
+    assert any("Дневной лимит «dig»" in x and "1 ждут" in x for x in texts)
+    assert any("подписка упёрлась в лимит" in x for x in texts)
