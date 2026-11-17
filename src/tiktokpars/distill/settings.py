@@ -25,6 +25,12 @@ DEFAULTS: dict[str, Any] = {
     "today_min_score": 5.0,  # weaker new cards go to the archive only
     "burn_cap": 1.0,  # «🔥 Потратить остаток»: stop when the 5-hour window is this full (0-1)
     "burn_dig_min_score": 4.0,  # «🔥»: web-check only cards scored at least this
+    # Night auto-burn: in these local hours, with no 5-hour window open (or one not
+    # yet full), the daemon starts «🔥» by itself; its first call opens the window.
+    "auto_burn": 1,  # 1 = on, 0 = off
+    "auto_burn_from_hour": 0,  # local hour the night starts (inclusive)
+    "auto_burn_to_hour": 8,  # local hour the night ends; an auto burn stops here
+    "auto_burn_week_max": 0.8,  # skip while the weekly limit is at least this full (0-1)
     "triage_min_chars": 3000,  # longer texts get a Haiku triage first (0 = every text)
     "limit_dig": 10,  # daily ceilings on calls (0 = no limit)
     "limit_poc": 3,
@@ -53,7 +59,8 @@ def _convert(key: str, raw: Any) -> Any:
 
 MINIMUMS = {"discover_every_min": 10}  # re-listing more often risks a TikTok ban
 MAXIMUMS = {"dedup_threshold": 1.0, "dig_threshold": 10.0, "today_min_score": 10.0, "burn_cap": 1.0,
-            "burn_dig_min_score": 10.0}
+            "burn_dig_min_score": 10.0, "auto_burn": 1, "auto_burn_from_hour": 23,
+            "auto_burn_to_hour": 23, "auto_burn_week_max": 1.0}
 
 
 def check(key: str, value: Any) -> None:

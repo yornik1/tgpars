@@ -257,3 +257,80 @@ def test_start_rejects_unknown_step_and_defaults_to_all(env):  # noqa: F811
         raise AssertionError("unknown step accepted")
     burn.start(store.sessions, chosen=[])
     assert burn.steps(store.sessions) == burn.ALL_STEPS
+
+
+# --- night auto-burn ---------------------------------------------------------------
+
+def _local(hour, minute=0, days=0):
+    """A UTC moment at the given local hour (tomorrow + ``days``, away from DST edges)."""
+    base = (datetime.now().astimezone() + timedelta(days=1 + days)).replace(
+        hour=hour, minute=minute, second=0, microsecond=0)
+    return base.astimezone(UTC)
+
+
+def _snap(store, five, week=0.3, resets_at=None):
+    with store.sessions() as session:
+        session.add(QuotaSnapshot(ts=datetime.now(UTC), five_hour=five, seven_day=week,
+                                  five_hour_resets_at=resets_at))
+        session.commit()
+
+
+def test_auto_start_at_night_without_window_ends_at_night_end(env):  # noqa: F811
+    s, events = env.store.sessions, []
+    now = _local(2)
+    _snap(env.store, 0.9, resets_at=now - timedelta(hours=1))  # last window closed
+    assert burn.auto_start(s, lambda k, **d: events.append((k, d)), now=now) == "auto:started"
+    assert burn.is_active(s, now)
+    assert burn.until(s) == _local(7)  # 5 h from 02:00, inside the night
+    assert events[0][0] == "burn_started" and events[0][1]["auto"] is True
+
+
+def test_auto_start_caps_at_night_end(env):  # noqa: F811
+    s = env.store.sessions
+    now = _local(5)
+    assert burn.auto_start(s, lambda *a, **k: None, now=now) == "auto:started"
+    assert burn.until(s) == _local(8)  # not 10:00
+
+
+def test_auto_start_not_by_day_or_when_disabled(env):  # noqa: F811
+    s = env.store.sessions
+    assert burn.auto_start(s, lambda *a, **k: None, now=_local(14)) == "auto:day"
+    cfg.set_value(s, "auto_burn", 0)
+    assert burn.auto_start(s, lambda *a, **k: None, now=_local(2)) == "auto:disabled"
+    assert not burn.is_active(s, _local(2))
+
+
+def test_auto_start_skips_full_window_and_full_week(env):  # noqa: F811
+    s = env.store.sessions
+    now = _local(2)
+    _snap(env.store, 1.0, resets_at=now + timedelta(hours=1))
+    assert burn.auto_start(s, lambda *a, **k: None, now=now) == "auto:full"
+    _snap(env.store, 0.1, week=0.85, resets_at=now + timedelta(hours=1))
+    assert burn.auto_start(s, lambda *a, **k: None, now=now) == "auto:week"
+
+
+def test_auto_start_burns_open_window_left_over(env):  # noqa: F811
+    s = env.store.sessions
+    now = _local(1)
+    _snap(env.store, 0.3, resets_at=now + timedelta(hours=2))
+    assert burn.auto_start(s, lambda *a, **k: None, now=now) == "auto:started"
+    assert burn.until(s) == now + timedelta(hours=2)
+
+
+def test_manual_stop_at_night_keeps_auto_off_until_morning(env):  # noqa: F811
+    s = env.store.sessions
+    now = _local(3)
+    burn.auto_start(s, lambda *a, **k: None, now=now)
+    burn.stop_manual(s, now=now)
+    assert burn.auto_start(s, lambda *a, **k: None, now=now + timedelta(minutes=5)) == "auto:stopped"
+    assert burn.auto_start(s, lambda *a, **k: None, now=_local(0, days=1)) == "auto:started"
+
+
+def test_night_crossing_midnight_and_late_start(env):  # noqa: F811
+    s = env.store.sessions
+    cfg.set_value(s, "auto_burn_from_hour", 23)
+    cfg.set_value(s, "auto_burn_to_hour", 7)
+    assert burn.night_end(s, _local(23, 30)) == _local(7, days=1)
+    assert burn.night_end(s, _local(3)) == _local(7)
+    assert burn.night_end(s, _local(12)) is None
+    assert burn.auto_start(s, lambda *a, **k: None, now=_local(6, 45)) == "auto:late"

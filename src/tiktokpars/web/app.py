@@ -960,7 +960,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/burn/stop")
     def burn_stop() -> dict[str, Any]:
         was_on = burn.is_active(sessions)
-        burn.stop(sessions)
+        burn.stop_manual(sessions)
         if was_on:
             events()("burn_done", reason="manual")
         return burn.status(sessions)

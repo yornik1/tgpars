@@ -753,6 +753,8 @@ class Pipeline:
                 log.error("discover failed: %s", exc)
             try:
                 if not burn.expire(self.store.sessions, self.emit):
+                    if burn.auto_start(self.store.sessions, self.emit) == "auto:started":
+                        log.info("burn: night auto start")
                     state = burn.tick(self.store, self.emit)
                     if state != "off":
                         log.info("burn: %s", state)

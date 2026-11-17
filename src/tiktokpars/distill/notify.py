@@ -173,8 +173,9 @@ class Notifications:
             return self._once(f"dig:{video_id}", text)
         if kind == "burn_started":
             until = data.get("until") or ""
+            auto = "🌙 Ночной автозапуск: " if data.get("auto") else ""
             return self._once(f"burn:start:{until}", (
-                f"🔥 Режим «жечь» включён до {_local(datetime.fromisoformat(until)) if until else '?'}"
+                f"{auto}🔥 Режим «жечь» включён до {_local(datetime.fromisoformat(until)) if until else '?'}"
                 f" или до {float(data.get('cap') or 1):.0%} 5-часового окна: раскопки Opus, "
                 "старые видео каналов и прототипы без лимитов."))
         if kind == "burn_done":

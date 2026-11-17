@@ -13,6 +13,13 @@ While burn mode is on (until the window resets or reaches ``burn_cap``):
 
 The daemon calls :func:`tick` every minute; the state lives in pipeline_settings,
 so the web button and the daemon share it without a restart.
+
+Night auto-burn (:func:`auto_start`): between ``auto_burn_from_hour`` and
+``auto_burn_to_hour`` local time, when burn is off and the 5-hour window is closed
+or not yet full, the daemon starts burn by itself. Its first ``claude`` call opens
+a fresh window, so tokens that would expire unused overnight go to digs and old
+videos. An auto burn ends at the end of the night at the latest, so the day keeps
+what is left of the window. A manual stop at night keeps it off until morning.
 """
 
 from __future__ import annotations
@@ -51,6 +58,8 @@ REFILL_WHEN_BELOW = 2  # keep at least this many items waiting in a lane
 REFILL_BATCH = 4
 DEEP_LISTING = 60  # videos per channel for the once-per-burn deeper listing
 BURN_PRIORITY = 20
+AUTO_OFF = "burn_auto_off_until"  # a manual stop at night: no auto burn before this
+AUTO_MIN_LEFT = timedelta(minutes=30)  # do not auto-start this close to the night's end
 
 EventFn = Callable[..., None]
 
@@ -119,10 +128,12 @@ def steps(sessions: Any) -> tuple[str, ...]:
 
 
 def start(sessions: Any, now: datetime | None = None,
-          chosen: tuple[str, ...] | list[str] | None = None) -> dict[str, Any]:
+          chosen: tuple[str, ...] | list[str] | None = None,
+          until_max: datetime | None = None) -> dict[str, Any]:
     """Burn until the current 5-hour window resets (or 5 h from now if unknown).
 
     ``chosen`` picks the steps (see the module doc); None or empty = all of them.
+    ``until_max`` ends the burn earlier (the night's end for an auto burn).
     """
     now = now or datetime.now(UTC)
     unknown = set(chosen or ()) - set(ALL_STEPS)
@@ -139,6 +150,8 @@ def start(sessions: Any, now: datetime | None = None,
     snap = latest_quota(sessions)
     reset = as_utc(snap.five_hour_resets_at) if snap else None
     end = reset if reset and now < reset <= now + WINDOW else now + WINDOW
+    if until_max is not None:
+        end = min(end, until_max)
     cfg.set_time(sessions, UNTIL, end)
     cfg.set_time(sessions, STARTED, now)
     return status(sessions, now)
@@ -146,6 +159,65 @@ def start(sessions: Any, now: datetime | None = None,
 
 def stop(sessions: Any) -> None:
     cfg.set_time(sessions, UNTIL, datetime(1970, 1, 1, tzinfo=UTC))
+
+
+def night_end(sessions: Any, now: datetime | None = None) -> datetime | None:
+    """End (UTC) of the auto-burn night ``now`` falls in; None outside the night.
+
+    The night may cross midnight (e.g. 23 -> 7); equal hours mean no night.
+    """
+    local = (now or datetime.now(UTC)).astimezone()
+    start_h = cfg.get(sessions, "auto_burn_from_hour")
+    end_h = cfg.get(sessions, "auto_burn_to_hour")
+    if start_h == end_h:
+        return None
+    inside = start_h <= local.hour < end_h if start_h < end_h else (
+        local.hour >= start_h or local.hour < end_h)
+    if not inside:
+        return None
+    end = local.replace(hour=end_h, minute=0, second=0, microsecond=0)
+    if end <= local:
+        end += timedelta(days=1)
+    return end.astimezone(UTC)
+
+
+def stop_manual(sessions: Any, now: datetime | None = None) -> None:
+    """Stop by the person: at night this also keeps auto burn off until morning."""
+    stop(sessions)
+    end = night_end(sessions, now)
+    if end is not None:
+        cfg.set_time(sessions, AUTO_OFF, end)
+
+
+def auto_start(sessions: Any, emit: EventFn, now: datetime | None = None) -> str:
+    """Start burn by itself at night when the window is closed or not yet full.
+
+    Returns why it did or did not start (for logs and tests).
+    """
+    now = now or datetime.now(UTC)
+    if not cfg.get(sessions, "auto_burn"):
+        return "auto:disabled"
+    end = night_end(sessions, now)
+    if end is None:
+        return "auto:day"
+    if is_active(sessions, now):
+        return "auto:active"
+    off = cfg.get_time(sessions, AUTO_OFF)
+    if off is not None and off > now:
+        return "auto:stopped"
+    if end - now < AUTO_MIN_LEFT:
+        return "auto:late"
+    snap = latest_quota(sessions)
+    if snap is not None:
+        if snap.seven_day is not None and snap.seven_day >= cfg.get(sessions, "auto_burn_week_max"):
+            return "auto:week"
+        reset = as_utc(snap.five_hour_resets_at)
+        window_open = reset is not None and reset > now
+        if window_open and snap.five_hour is not None and snap.five_hour >= cfg.get(sessions, "burn_cap"):
+            return "auto:full"
+    state = start(sessions, now, chosen=steps(sessions), until_max=end)
+    emit("burn_started", until=state["until"], cap=state["cap"], auto=True)
+    return "auto:started"
 
 
 def _waiting(sessions: Any, stages: tuple[str, ...]) -> int:
