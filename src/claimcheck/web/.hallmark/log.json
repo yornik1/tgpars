@@ -1,0 +1,34 @@
+[
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "console",
+  "axes": "dark/grotesk-sans/chromatic-amber",
+  "hero": "none",
+  "nav": "kept jobs strip as top bar, wordmark and add form in one row",
+  "footer": "kept status line",
+  "imagery": "video thumbnails from YouTube (the product data)",
+  "photos": [],
+  "entry": "channel record",
+  "sections": [
+   "top bar",
+   "add form",
+   "channel record readings",
+   "verdict bar and legend",
+   "where to start",
+   "videos list",
+   "takes panel",
+   "action bar",
+   "footer"
+  ],
+  "signature": "the channel record: figures as readings over the verdict bar",
+  "waived": [
+   "39b vrow",
+   "72"
+  ],
+  "prompt": "a tool that checks what crypto YouTube streamers predicted against what actually happened",
+  "date": "2026-11-17"
+ }
+]
