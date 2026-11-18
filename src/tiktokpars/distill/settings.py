@@ -34,6 +34,9 @@ DEFAULTS: dict[str, Any] = {
     "triage_min_chars": 3000,  # longer texts get a Haiku triage first (0 = every text)
     "limit_dig": 10,  # daily ceilings on calls (0 = no limit)
     "limit_poc": 3,
+    # 1 = prototypes are built (🧪 button and «🔥» auto-PoC); 0 = paused: nothing new
+    # is queued and queued items are skipped.
+    "poc_enabled": 1,
     "limit_distill": 150,
     "discover_every_min": 120,  # how often each watched channel is re-listed
     "notify_max_age_days": 3,  # Telegram gets digs of videos at most this old (0 = any age)
@@ -60,7 +63,7 @@ def _convert(key: str, raw: Any) -> Any:
 
 MINIMUMS = {"discover_every_min": 10}  # re-listing more often risks a TikTok ban
 MAXIMUMS = {"dedup_threshold": 1.0, "dig_threshold": 10.0, "today_min_score": 10.0, "burn_cap": 1.0,
-            "burn_dig_min_score": 10.0, "auto_burn": 1, "auto_burn_from_hour": 23,
+            "burn_dig_min_score": 10.0, "auto_burn": 1, "poc_enabled": 1, "auto_burn_from_hour": 23,
             "auto_burn_to_hour": 23, "auto_burn_week_max": 1.0}
 
 

@@ -549,13 +549,16 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
         raise _llm_failed(res)
     data = res.data or {}
     burn_on = burn.is_active(sessions)
+    poc_on = bool(cfg.get(sessions, "poc_enabled"))
 
     def write(session: Session) -> None:
         _upsert_analysis(
             session, item.video_id, "dig", model="opus",
             json=json.dumps(data, ensure_ascii=False), headline=headline,
         )
-        if _has_feedback(session, item.video_id, "poc"):
+        if not poc_on:
+            pass  # prototypes paused (setting poc_enabled = 0)
+        elif _has_feedback(session, item.video_id, "poc"):
             # 🧪 pressed before the dig existed: build the prototype now.
             queue.enqueue_in(session, item.video_id, "poc", bypass_limit=True)
         elif data.get("poc_worth") and burn_on:
@@ -573,6 +576,9 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
 def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
     """Opus writes a prototype into prototypes/NNN-slug/ (Read/Write/Edit only, no Bash)."""
     sessions = pipe.store.sessions
+    if not cfg.get(sessions, "poc_enabled"):
+        _complete(sessions, item, status="skipped", error="прототипы на паузе")
+        return
     if pipe.over_daily_limit(item, "poc"):
         return
     with sessions() as session:

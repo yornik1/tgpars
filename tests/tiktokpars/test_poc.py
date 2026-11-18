@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from tests.tiktokpars.test_pipeline import FIXTURES, _add_video, _analysis, _items, env  # noqa: F401
 from tiktokpars.db.models import Analysis, Feedback, LLMCall
+from tiktokpars.distill import settings as cfg
 from tiktokpars.distill import feed, pipeline, poc, queue
 from tiktokpars.distill.llm import build_argv
 
@@ -69,6 +70,21 @@ def test_poc_button_builds_prototype(penv):
     assert "--restricted" in call["argv"] and not any("Bash" in a for a in call["argv"])
     with store.sessions() as session:
         assert [c.stage for c in session.scalars(select(LLMCall))] == ["poc"]
+
+
+def test_paused_prototypes_skip_queued_item_without_a_model_call(penv):
+    store = penv.store
+    _add_video(store, "v123456")
+    _card_and_dig(store, "v123456")
+    assert feed.apply_feedback(store.sessions, "v123456", "poc")["enqueued"] == ["poc"]
+    cfg.set_value(store.sessions, "poc_enabled", 0)
+    pipeline.run_once(store, stages=("poc",))
+
+    item = _items(store)[("v123456", "poc")]
+    assert (item.status, item.error) == ("skipped", "прототипы на паузе")
+    assert not poc.Factory(store.settings).db.exists()  # no prototype was claimed
+    with store.sessions() as session:
+        assert list(session.scalars(select(LLMCall))) == []
 
 
 def test_slug_collision_gets_suffix_not_skipped(penv):
