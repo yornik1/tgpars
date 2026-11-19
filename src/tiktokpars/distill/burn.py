@@ -9,7 +9,7 @@ While burn mode is on (until the window resets or reaches ``burn_cap``):
       ``older``  already listed, never processed videos of the watched channels;
       ``deeper`` a deeper listing of each channel (once per burn) and the videos
                  it found;
-  * a dig that says «стоит PoC» queues the prototype by itself.
+  * prototypes are never queued by burn: only the 🧪 button builds one.
 
 The daemon calls :func:`tick` every minute; the state lives in pipeline_settings,
 so the web button and the daemon share it without a restart.

@@ -168,7 +168,7 @@ def test_daily_limit_ignored_while_burning(env):  # noqa: F811
     assert item2 is not None and pipe.over_daily_limit(item2, "dig") is False
 
 
-def test_dig_queues_poc_by_itself_only_while_burning(env):  # noqa: F811
+def test_burn_never_queues_poc_by_itself(env):  # noqa: F811
     store = env.store
     for vid in ("worth", "plain"):
         _add_video(store, vid)
@@ -179,8 +179,8 @@ def test_dig_queues_poc_by_itself_only_while_burning(env):  # noqa: F811
         queue.enqueue(store.sessions, vid, "dig")
     pipeline.run_once(store, stages=("dig",))
     items = _items(store)
-    assert items[("worth", "poc")].status == "queued"
-    assert ("plain", "poc") not in items
+    assert items[("worth", "dig")].status == "done"
+    assert ("worth", "poc") not in items and ("plain", "poc") not in items
 
 
 def test_rate_limit_refusal_ends_burn(env, monkeypatch):  # noqa: F811

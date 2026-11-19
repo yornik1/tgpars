@@ -9,8 +9,8 @@ from sqlalchemy import select
 
 from tests.tiktokpars.test_pipeline import FIXTURES, _add_video, _analysis, _items, env  # noqa: F401
 from tiktokpars.db.models import Analysis, Feedback, LLMCall
-from tiktokpars.distill import settings as cfg
 from tiktokpars.distill import feed, pipeline, poc, queue
+from tiktokpars.distill import settings as cfg
 from tiktokpars.distill.llm import build_argv
 
 

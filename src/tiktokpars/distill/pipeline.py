@@ -548,7 +548,6 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
     if not res.ok:
         raise _llm_failed(res)
     data = res.data or {}
-    burn_on = burn.is_active(sessions)
     poc_on = bool(cfg.get(sessions, "poc_enabled"))
 
     def write(session: Session) -> None:
@@ -559,12 +558,9 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
         if not poc_on:
             pass  # prototypes paused (setting poc_enabled = 0)
         elif _has_feedback(session, item.video_id, "poc"):
-            # 🧪 pressed before the dig existed: build the prototype now.
+            # 🧪 pressed before the dig existed: build the prototype now. Prototypes
+            # are built only on this button; «🔥» no longer queues them by itself.
             queue.enqueue_in(session, item.video_id, "poc", bypass_limit=True)
-        elif data.get("poc_worth") and burn_on:
-            # «🔥 Жечь»: the dig says a prototype is worth it -> build it unasked.
-            queue.enqueue_in(session, item.video_id, "poc", bypass_limit=True,
-                             priority=burn.BURN_PRIORITY)
 
     if _complete(sessions, item, write):
         pipe.emit("dig_ready", video_id=item.video_id, headline=headline,
