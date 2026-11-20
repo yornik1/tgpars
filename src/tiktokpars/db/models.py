@@ -289,3 +289,38 @@ class ProfileStat(Base):
     category: Mapped[str] = mapped_column(String(32), primary_key=True)
     likes: Mapped[int] = mapped_column(Integer, default=0)
     dislikes: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ScoutCandidate(Base):
+    """«Разведка»: a channel that is not in the feed yet, found by web search or added
+    by hand, with a cheap trial score from a few of its latest videos.
+
+    The trial cards are ``Analysis`` rows of kind ``scout`` (never ``distill``), so
+    they stay out of the feed; the channel's listed videos live in ``videos`` as usual.
+    """
+
+    __tablename__ = "scout_candidates"
+    __table_args__ = (UniqueConstraint("platform", "username", name="uq_scout_platform_username"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(16), default="tiktok")
+    username: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(16), default="search")  # search | manual
+    query: Mapped[str | None] = mapped_column(Text, nullable=True)  # what the search looked for
+    why: Mapped[str | None] = mapped_column(Text, nullable=True)  # why the search picked it
+    # new -> queued -> running -> done | error; hidden / watched are the person's choice.
+    status: Mapped[str] = mapped_column(String(16), default="new", index=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    listed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    posts_30d: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    median_views: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    er: Mapped[float | None] = mapped_column(Float, nullable=True)  # median engagement rate
+    last_post_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sample_n: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    avg_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    good_n: Mapped[int | None] = mapped_column(Integer, nullable=True)  # trial cards >= 7
+    best_video_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+    found_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

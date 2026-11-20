@@ -53,6 +53,7 @@ tiktokpars-web = "tiktokpars.web.app:main"
 tiktokpars-search = "tiktokpars.scripts.research:search_main"
 tiktokpars-research = "tiktokpars.scripts.research:research_main"
 tiktokpars-pipeline = "tiktokpars.scripts.pipeline:main"
+tiktokpars-scout = "tiktokpars.scripts.scout:main"
 claimcheck = "claimcheck.cli:main"
 
 [build-system]

@@ -10,7 +10,8 @@ text swapped. FAKE_CLAUDE_MODE picks the behaviour:
   sleep          never answers (pid written to FAKE_CLAUDE_DIR/pid)
   nologin        is_error result "Not logged in · Please run /login", exit 1
   badflag        "error: unknown option '--frobnicate'" on stderr, exit 1
-  pipeline       a valid triage (haiku), distill (sonnet) or dig (opus + WebSearch) answer, steered by
+  pipeline       a valid triage (haiku), distill (sonnet), dig (opus + WebSearch) or scout find
+                 (sonnet + WebSearch) answer, steered by
                  markers in stdin: [[useless]] -> useful=false, [[score:N]],
                  [[headline:TEXT]]
 
@@ -60,6 +61,15 @@ if MODE == "pipeline":
         card = {"verdict": "Проверено: инструмент существует", "claims_checked": [],
                 "scam_risk": "low", "links": [], "poc_worth": "[[poc]]" in STDIN,
                 "poc_brief": "собрать демо" if "[[poc]]" in STDIN else ""}
+    elif any("WebSearch" in a for a in sys.argv):
+        # «Разведка» find: a mix of good, known, broken and link-only candidates.
+        card = {"queries": ["claude code tiktok"], "candidates": [
+            {"handle": "NewOne", "video_url": "https://www.tiktok.com/@NewOne/video/1",
+             "lang": "ru", "why": "новые инструменты"},
+            {"handle": "mine", "video_url": "", "why": "уже в ленте"},
+            {"handle": "bad handle!!", "video_url": ""},
+            {"handle": "", "video_url": "https://www.tiktok.com/@second.ch/video/2", "lang": "en"},
+            {"handle": "newone", "video_url": "", "why": "повтор"}]}
     elif model == "haiku":
         card = {"useful": useful, "category": "ai_tools", "one_line": headline, "reason": "тест"}
     else:

@@ -205,6 +205,30 @@ dialog.wide { max-width: 980px; }
 .toast.error { border-color: var(--bad); } .toast.done { border-color: #2f5a44; }
 .toast .hint { color: var(--muted); font-size: 12px; }
 
+/* «Разведка» */
+.sc-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.sc-tools input { flex: 1; min-width: 220px; }
+.sc-intro { padding: 12px 14px; margin-bottom: 12px; font-size: 13px; color: var(--muted); }
+.sc-row { display: grid; grid-template-columns: 196px 1fr; gap: 14px; padding: 12px 14px; margin-bottom: 10px; }
+.sc-thumbs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; align-content: start; }
+.sc-thumbs img { width: 100%; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 6px; background: var(--panel2); display: block; }
+.sc-thumbs .ph { aspect-ratio: 9 / 16; border-radius: 6px; background: var(--panel2); }
+.sc-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.sc-head b { font-size: 15px; }
+.sc-nums { font-size: 12px; color: var(--muted); margin: 3px 0 6px; }
+.sc-why { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.sc-cmp { font-size: 12px; margin: 2px 0 6px; }
+.sc-cmp.better { color: var(--good); } .sc-cmp.worse { color: var(--muted); }
+.sc-sample { border-top: 1px solid var(--line); padding: 7px 0 3px; font-size: 13px; }
+.sc-sample .small { margin-top: 2px; }
+.sc-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.sc-base { padding: 10px 14px; margin-top: 18px; font-size: 13px; }
+.sc-base table { width: 100%; border-collapse: collapse; }
+.sc-base td { padding: 3px 6px; border-top: 1px solid var(--line); }
+.sc-base td.n { text-align: right; font-variant-numeric: tabular-nums; }
+.sc-base tr.weak td { color: var(--muted); }
+@media (max-width: 860px) { .sc-row { grid-template-columns: 1fr; } .sc-thumbs { max-width: 240px; } }
+
 @media (max-width: 860px) {
   .two, .cols2 { grid-template-columns: 1fr; } .chlist { position: static; max-height: 45vh; }
   .funnel { grid-template-columns: repeat(2, 1fr); } .gauges, .tiles { grid-template-columns: 1fr 1fr; }
@@ -221,6 +245,7 @@ dialog.wide { max-width: 980px; }
   <nav class="tabs" id="tabs">
     <button data-tab="feed">Лента</button>
     <button data-tab="channels">Каналы<span class="n" id="n-channels"></span></button>
+    <button data-tab="scout">Разведка<span class="n" id="n-scout"></span></button>
     <button data-tab="queues">Очереди<span class="n" id="n-queues"></span></button>
     <button data-tab="stats">Статистика</button>
     <button data-tab="settings">⚙ Настройки</button>
@@ -271,6 +296,24 @@ dialog.wide { max-width: 980px; }
     </div>
     <div id="chdetail"><div class="empty">Выберите канал слева.</div></div>
   </div>
+</section>
+
+<!-- ===== РАЗВЕДКА ===== -->
+<section id="tab-scout" hidden>
+  <div class="panel sc-intro">Поиск каналов, которых нет в ленте. Кандидаты ищутся через веб-поиск по tiktok.com по темам ниже,
+    у каждого берутся последние видео и по 3 свежим делаются пробные карточки тем же разбором, что в ленте (Sonnet, без Opus).
+    Пробные карточки в ленту не попадают. Оценка канала = средняя оценка карточек; рядом сравнение с вашими каналами.</div>
+  <form class="sc-tools" id="sc-find-form">
+    <input type="text" id="sc-topics" placeholder="Темы через «;» — пусто = темы из профиля и лучших карточек">
+    <button class="btn primary" id="sc-find">🔍 Найти каналы</button>
+  </form>
+  <form class="sc-tools" id="sc-add-form">
+    <input type="text" id="sc-add" placeholder="Или добавить вручную: @имя, ссылка на канал TikTok, yt:@имя — несколько через пробел">
+    <button class="btn">+ Оценить</button>
+  </form>
+  <div class="small" id="sc-state" style="margin-bottom:8px"></div>
+  <div id="sc-list"><div class="empty"><span class="spin"></span></div></div>
+  <div class="panel sc-base" id="sc-base"></div>
 </section>
 
 <!-- ===== ОЧЕРЕДИ ===== -->
@@ -553,7 +596,7 @@ function ask(title, html, yes = "Да") {
 $$("dialog [data-close]").forEach((b) => b.onclick = () => b.closest("dialog").close());
 
 // --- tabs: Лента / Каналы / Очереди / Статистика / Настройки ---------------------
-const TABS = ["feed", "channels", "queues", "stats", "settings"];
+const TABS = ["feed", "channels", "scout", "queues", "stats", "settings"];
 const loaders = {};
 function show(name, arg) {
   if (!TABS.includes(name)) name = "feed";
@@ -1530,6 +1573,106 @@ $("#profile-save").onclick = async () => {
   } catch (err) { say("Профиль: " + err.message, "error"); }
 };
 loaders.settings = () => { loadSettings(); loadProfile(); };
+
+// --- «Разведка» -----------------------------------------------------------------
+const SC_STATUS = { queued: "в очереди", running: "оценивается…", done: "", new: "не оценён",
+  error: "ошибка", watched: "в ленте", hidden: "скрыт" };
+let scTimer = null;
+function scCompare(c, base) {
+  if (c.avg_score == null || !base.length) return "";
+  const best = base.filter((b) => b.avg_score != null).sort((a, b) => b.avg_score - a.avg_score)[0];
+  const better = base.filter((b) => b.avg_score != null && c.avg_score > b.avg_score).length;
+  const all = base.filter((b) => b.avg_score != null).length;
+  const cls = best && c.avg_score >= best.avg_score ? "better" : "worse";
+  return `<div class="sc-cmp ${cls}">лучше ${esc(better)} из ${esc(all)} ваших каналов` +
+    (best ? ` · лучший ваш: @${esc(best.username)} ${esc(best.avg_score)}` : "") + "</div>";
+}
+function scSample(s) {
+  const pts = (s.points || []).slice(0, 3).map((p) => `<li>${esc(typeof p === "string" ? p : p.text || JSON.stringify(p))}</li>`).join("");
+  return `<div class="sc-sample"><span class="score ${scoreCls(s.score)}">${esc(Math.round(s.score))}/10</span>
+    <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.headline || "без заголовка")}</a>
+    <div class="small">${s.posted_at ? esc(date(s.posted_at)) + " · " : ""}${s.views != null ? esc(num(s.views)) + " просм. · " : ""}${esc(s.why_score || "")}${s.kind === "distill" ? " · карточка из ленты" : ""}</div>
+    ${pts ? `<details><summary class="small">тезисы</summary><ul class="small">${pts}</ul></details>` : ""}</div>`;
+}
+function scRow(c, base) {
+  const thumbs = c.thumbs.length ? c.thumbs.slice(0, 3).map((id) => `<img loading="lazy" src="/files/thumb/${encodeURIComponent(id)}" alt="">`).join("")
+    : '<div class="ph"></div><div class="ph"></div><div class="ph"></div>';
+  const st = SC_STATUS[c.status] ?? c.status;
+  const score = c.avg_score != null ? `<span class="score ${scoreCls(c.avg_score)}">${esc(c.avg_score)}/10</span>
+    <span class="small">≥7: ${esc(c.good_n || 0)} из ${esc(c.sample_n || 0)}</span>` : "";
+  const nums = [c.followers != null ? num(c.followers) + " подписчиков" : "",
+    c.posts_30d != null ? `${c.posts_30d} видео за 30 дней` : "",
+    c.median_views != null ? `медиана ${num(c.median_views)} просм.` : "",
+    c.er != null ? `ER ${(c.er * 100).toFixed(1)}%` : "",
+    c.last_post_at ? "последнее " + date(c.last_post_at) : ""].filter(Boolean).join(" · ");
+  const acts = [];
+  if (c.status !== "watched") acts.push(`<button class="btn small primary" data-sc="watch" data-id="${esc(c.id)}">+ В ленту</button>`);
+  if (["new", "error", "done"].includes(c.status)) acts.push(`<button class="btn small" data-sc="eval" data-id="${esc(c.id)}">${c.status === "done" ? "Оценить заново" : "Оценить"}</button>`);
+  if (c.status !== "watched") acts.push(`<button class="btn small ghost" data-sc="hide" data-id="${esc(c.id)}">Скрыть</button>`);
+  acts.push(`<a class="btn small ghost" href="#channels/${esc(c.key)}">все видео</a>`);
+  return `<div class="panel sc-row"><div class="sc-thumbs">${thumbs}</div><div>
+    <div class="sc-head"><b><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.label)}</a></b>
+      ${c.nickname ? `<span class="muted">${esc(c.nickname)}</span>` : ""}${score}
+      ${st ? `<span class="small">${c.status === "running" ? '<span class="spin"></span> ' : ""}${esc(st)}</span>` : ""}
+      <span class="small">${c.source === "manual" ? "добавлен вручную" : "найден поиском"}</span></div>
+    ${nums ? `<div class="sc-nums">${esc(nums)}</div>` : ""}
+    ${c.last_post_at && Date.now() - new Date(c.last_post_at) > 45 * 864e5 ? '<div class="small" style="color:var(--warn)">давно не публикует: новинок отсюда не будет</div>' : ""}
+    ${c.status === "done" ? scCompare(c, base) : ""}
+    ${c.why ? `<div class="sc-why">${esc(c.why)}</div>` : ""}
+    ${c.error ? `<div class="small" style="color:var(--bad)">${esc(c.error)}</div>` : ""}
+    ${c.samples.map(scSample).join("")}
+    <div class="sc-acts">${acts.join("")}</div></div></div>`;
+}
+function scBase(base) {
+  if (!base.length) return '<div class="small">В ленте пока нет каналов.</div>';
+  const rows = base.map((b) => `<tr class="${(b.good_n || 0) === 0 ? "weak" : ""}"><td>${b.platform === "youtube" ? "yt:" : ""}@${esc(b.username)}</td>
+    <td class="n">${esc(b.avg_score ?? "–")}</td><td class="n">${esc(b.good_n)}</td><td class="n">${esc(b.cards)}</td></tr>`).join("");
+  return `<h3 style="margin:0 0 6px;font-size:14px">Ваши каналы для сравнения</h3>
+    <table><tr class="small"><td>канал</td><td class="n">средняя</td><td class="n">≥7</td><td class="n">карточек</td></tr>${rows}</table>
+    <div class="small" style="margin-top:6px">Серым — каналы без единой карточки ≥7: кандидаты на удаление из ленты.</div>`;
+}
+async function loadScout() {
+  let d;
+  try { d = await api("/api/scout"); } catch (e) { $("#sc-list").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const items = d.candidates;
+  const waiting = items.filter((c) => c.status === "queued" || c.status === "running").length;
+  $("#n-scout").textContent = waiting ? waiting : "";
+  $("#sc-state").innerHTML = waiting ? `<span class="spin"></span> оценивается ${esc(waiting)} — около минуты на канал` : "";
+  $("#sc-list").innerHTML = items.length ? items.map((c) => scRow(c, d.baseline)).join("")
+    : '<div class="empty">Кандидатов пока нет. Нажмите «Найти каналы» или добавьте канал вручную.</div>';
+  $("#sc-base").innerHTML = scBase(d.baseline);
+  clearTimeout(scTimer);
+  if (state.tab === "scout" && (waiting || d.running)) scTimer = setTimeout(loadScout, 5000);
+}
+loaders.scout = loadScout;
+$("#sc-find-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const topics = $("#sc-topics").value.split(";").map((t) => t.trim()).filter(Boolean);
+  try { track(await api("/api/scout/find", { method: "POST", body: JSON.stringify({ topics }) }), loadScout); }
+  catch (err) { toast({ id: "scf", status: "error", label: "Поиск", error: err.message, seconds: 0 }); }
+};
+$("#sc-add-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const channels = $("#sc-add").value.trim();
+  if (!channels) return;
+  try {
+    const r = await api("/api/scout/add", { method: "POST", body: JSON.stringify({ channels }) });
+    if (r.job) track(r.job, loadScout);
+    if (r.already_in_feed.length) toast({ id: "sca", status: "done", label: "Уже в ленте: " + r.already_in_feed.join(", "), seconds: 0 });
+    $("#sc-add").value = "";
+    loadScout();
+  } catch (err) { toast({ id: "sca", status: "error", label: "Добавить", error: err.message, seconds: 0 }); }
+};
+$("#sc-list").onclick = async (e) => {
+  const b = e.target.closest("[data-sc]");
+  if (!b) return;
+  b.disabled = true;
+  try {
+    const r = await api(`/api/scout/${b.dataset.id}/${b.dataset.sc}`, { method: "POST" });
+    if (r.job) track(r.job, loadScout);
+  } catch (err) { toast({ id: "scb", status: "error", label: "Разведка", error: err.message, seconds: 0 }); }
+  loadScout();
+};
 
 // --- start -----------------------------------------------------------------
 (async () => {

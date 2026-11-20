@@ -37,14 +37,15 @@ from ..db.models import (
     LLMCall,
     PipelineItem,
     QuotaSnapshot,
+    ScoutCandidate,
     Video,
     WatchedChannel,
     as_utc,
     iso_utc,
 )
-from ..distill import burn, feed, pipeline, queue
-from ..distill.notify import error_kind
+from ..distill import burn, feed, pipeline, queue, scout
 from ..distill import settings as cfg
+from ..distill.notify import error_kind
 from ..distill.profile import read_profile, write_profile
 from ..distill.prompts import CATEGORY_LABELS
 from ..distill.usage import usage_report
@@ -105,6 +106,8 @@ class Jobs:
             "download": ThreadPoolExecutor(2, thread_name_prefix="download"),
             # Whisper uses the whole GPU; two at once only makes both slower.
             "transcript": ThreadPoolExecutor(1, thread_name_prefix="whisper"),
+            # «Разведка»: one candidate at a time (whisper + a Sonnet call each).
+            "scout": ThreadPoolExecutor(1, thread_name_prefix="scout"),
         }
 
     def submit(
@@ -421,6 +424,15 @@ class BatchBody(BaseModel):
 
 class FeedbackBody(BaseModel):
     kind: str
+
+
+class ScoutFindBody(BaseModel):
+    topics: list[str] = []
+    limit: int = scout.FIND_LIMIT
+
+
+class ScoutAddBody(BaseModel):
+    channels: str  # @names / links, separated by spaces, commas or new lines
 
 
 class WatchBody(BaseModel):
@@ -1005,6 +1017,89 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if was_on:
             events()("burn_done", reason="manual")
         return burn.status(sessions)
+
+    # --- «Разведка» ------------------------------------------------------------------
+
+    scout.recover_running(store)
+
+    def scout_job() -> Job | None:
+        """One background job evaluates every queued candidate (it re-reads the queue)."""
+        if scout.next_queued(store) is None:
+            return None
+
+        def run(job: Job) -> dict[str, int]:
+            def progress(msg: str) -> None:
+                job.label = f"Разведка: {msg}"
+            return scout.run_queue(store, progress=progress)
+
+        return jobs.submit("scout", "scout-run", "Разведка: оценка каналов", run)
+
+    def scout_state() -> dict[str, Any]:
+        with sessions() as session:
+            items = scout.listing(session)
+            base = scout.baseline(session)
+        running = any(j.kind == "scout" and j.status == "running" for j in jobs.recent())
+        if not running and any(c["status"] == "queued" for c in items):
+            running = scout_job() is not None  # a queue left without a worker
+        return {"candidates": items, "baseline": base, "running": running}
+
+    @app.get("/api/scout")
+    def scout_get() -> dict[str, Any]:
+        return scout_state()
+
+    @app.get("/api/scout/topics")
+    def scout_topics() -> dict[str, Any]:
+        with sessions() as session:
+            return {"topics": scout.default_topics(session)}
+
+    @app.post("/api/scout/find")
+    def scout_find(body: ScoutFindBody) -> dict[str, Any]:
+        limit = max(1, min(body.limit, 20))
+
+        def run(job: Job) -> dict[str, Any]:
+            result = scout.find(store, topics=body.topics, limit=limit)
+            if not result["added"]:
+                raise JobError("поиск не нашёл новых каналов: попробуйте другие темы")
+            scout_job()
+            return result
+
+        return jobs.submit("collect", "scout-find", "Разведка: поиск каналов", run).public()
+
+    @app.post("/api/scout/add")
+    def scout_add(body: ScoutAddBody) -> dict[str, Any]:
+        values = [v for v in body.channels.replace(",", " ").split() if v.strip()]
+        if not values:
+            raise HTTPException(400, "введите @имя или ссылку на канал")
+        result = scout.add(store, values)
+        if not result["added"] and result["bad"]:
+            raise HTTPException(400, "не похоже на канал: " + ", ".join(result["bad"]))
+        job = scout_job()
+        return {**result, "job": job.public() if job else None}
+
+    @app.post("/api/scout/{cand_id}/eval")
+    def scout_eval(cand_id: int) -> dict[str, Any]:
+        if not scout.queue(store, cand_id):
+            raise HTTPException(409, "канал уже оценивается или в ленте")
+        job = scout_job()
+        return {"id": cand_id, "job": job.public() if job else None}
+
+    @app.post("/api/scout/{cand_id}/hide")
+    def scout_hide(cand_id: int) -> dict[str, Any]:
+        row = scout.set_status(store, cand_id, "hidden")
+        if row is None:
+            raise HTTPException(404, "кандидат не найден")
+        return {"id": cand_id, "status": "hidden"}
+
+    @app.post("/api/scout/{cand_id}/watch")
+    def scout_watch(cand_id: int) -> dict[str, Any]:
+        with sessions() as session:
+            row = session.get(ScoutCandidate, cand_id)
+            if row is None:
+                raise HTTPException(404, "кандидат не найден")
+            body = WatchBody(channel=row.username, platform=row.platform)
+        out = watched_add(body)
+        scout.set_status(store, cand_id, "watched")
+        return out
 
     return app
 

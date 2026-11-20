@@ -645,10 +645,11 @@ def test_index_structure(tmp_path, monkeypatch):
 
     html = _client(tmp_path, monkeypatch).get("/").text
     nav = html[html.index('<nav class="tabs" id="tabs">'):html.index("</nav>")]
-    assert re.findall(r'data-tab="(\w+)"', nav) == ["feed", "channels", "queues", "stats", "settings"]
-    for label in (">Лента<", ">Каналы<", ">Очереди<", ">Статистика<", "⚙ Настройки<"):
+    assert re.findall(r'data-tab="(\w+)"', nav) == ["feed", "channels", "scout", "queues", "stats",
+                                                    "settings"]
+    for label in (">Лента<", ">Каналы<", ">Разведка<", ">Очереди<", ">Статистика<", "⚙ Настройки<"):
         assert label in nav, label
-    for tab in ("feed", "channels", "queues", "stats", "settings"):
+    for tab in ("feed", "channels", "scout", "queues", "stats", "settings"):
         assert f'id="tab-{tab}"' in html, tab
     for part in ("Новые находки", "Лучшее из того, что есть", "Что мне интересно", "Добавить канал",
                  "Разобрать ещё 30", "Потратить остаток", "Текст по ссылке", "/api/queues/remove-videos",

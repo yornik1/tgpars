@@ -78,6 +78,33 @@ POC_SYSTEM = """Ты собираешь маленький локальный п
 {"files": ["..."], "run": "python3 server.py", "summary": "что получилось, 2 фразы", "next": "что доделать"}"""
 
 
+SCOUT_SYSTEM = f"""Ты ищешь авторов коротких видео для ленты полезного. Нужны каналы, где регулярно
+показывают НОВОЕ и применимое для этого человека (профиль ниже): свежие инструменты, приёмы, релизы,
+разборы с конкретикой. Ищи через WebSearch, всегда с allowed_domains ["tiktok.com"], не больше 8 поисков,
+разными запросами на русском и английском по темам ниже. Бери автора из ссылок вида
+tiktok.com/@имя/video/… (страницы /tag/ и /discover/ — только как подсказку для следующего запроса).
+Не предлагай каналы из списка «уже есть». Отсеивай: «напиши слово в комментах — пришлю гайд» как
+основной формат, пересказ новостей без деталей, мотивацию, курсы-воронки, каналы вне тем профиля.
+Предпочитай авторов с видео за последние 2 месяца. До {{limit}} кандидатов, лучшие первыми.
+{_JSON_RULE}
+Схема: {{
+ "queries": ["какие запросы ты делал"],
+ "candidates": [{{"handle": "имя без @", "video_url": "ссылка на видео, где ты его нашёл",
+   "lang": "ru|en|другой", "why": "почему подходит, до 20 слов"}}]
+}}"""
+
+
+def scout_message(profile: str, topics: list[str], examples: list[str], exclude: list[str],
+                  limit: int) -> str:
+    lines = [f"## Профиль\n{profile}", "## Темы для поиска\n" + "\n".join(f"- {t}" for t in topics)]
+    if examples:
+        lines.append("## Что ему уже понравилось (заголовки лучших карточек)\n"
+                     + "\n".join(f"- {e}" for e in examples))
+    lines.append("## Уже есть (не предлагать)\n" + (", ".join(f"@{h}" for h in exclude) or "—"))
+    lines.append(f"Нужно кандидатов: до {limit}.")
+    return "\n\n".join(lines)
+
+
 def clip(text: str, limit: int) -> str:
     """Keep the head and tail of a long text (intro and conclusion carry the most)."""
     if len(text) <= limit:

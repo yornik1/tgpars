@@ -48,6 +48,9 @@ STAGES: dict[str, StagePreset] = {
     "distill": StagePreset("sonnet", (), None, False, 300),
     "dig": StagePreset("opus", ("WebSearch", "WebFetch"), 12, False, 900),
     "poc": StagePreset("opus", ("Read", "Write", "Edit"), 40, True, 1800),
+    # «Разведка»: find channels by web search; trial cards use the distill prompt.
+    "scout": StagePreset("sonnet", ("WebSearch",), 14, False, 900),
+    "scout_card": StagePreset("sonnet", (), None, False, 300),
 }
 
 
