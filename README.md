@@ -1,65 +1,173 @@
-# tgpars
+# tgpars — лента полезного из видео и Telegram
 
-Collect messages from **closed** Telegram crypto-signal groups (read-only, from
-your own account) and detect manipulation: deleted posts, edited-after-the-fact
-signals, and fake win-rates.
+Блогеры про ИИ, код и заработок выпускают десятки коротких видео в день. Почти всё в них
+шум, но иногда проскакивает рабочая находка: новый инструмент, бесплатный доступ,
+репозиторий. Часто автор специально не называет её в видео, а прячет ссылку в своём
+Telegram-канале.
 
-## How it works
+Проект сам смотрит выбранные каналы TikTok и YouTube, превращает каждое видео в короткую
+карточку («что это и зачем вам»), отбрасывает повторы и рекламу, а по-настоящему
+интересное раскапывает: находит спрятанную ссылку, проверяет обещания в вебе и пишет
+вердикт. Человек читает не 50 видео, а 3–5 проверенных карточек. По кнопке модель может
+собрать маленький локальный прототип идеи из видео.
 
-An always-on **collector daemon** (Telethon user-client) snapshots every message
-the instant it arrives, so deletions and edits can be detected as a diff against
-what we stored — Telegram does not return a message's content once it is deleted.
+Работает на одном компьютере (macOS), модели Claude вызываются через консольный `claude`
+по подписке, без API-ключей и оплаты за токены.
 
+## Как это работает: от канала до результата
+
+```mermaid
+flowchart TD
+    subgraph IN["Шаг 1 · Источники"]
+        A1["Канал TikTok / YouTube<br/>добавлен вручную (watch)"]
+        A2["Разведка: веб-поиск похожих каналов<br/>пробная оценка 5–15 видео"]
+        P["Профиль интересов<br/>profile.md + выученное по оценкам"]
+        A2 -->|человек нажал «В ленту»| A1
+    end
+
+    subgraph PIPE["Шаг 2 · Конвейер"]
+        B["discover (демон): раз в 2 ч<br/>новые видео канала"]
+        C["transcribe: субтитры или whisper локально"]
+        D{"текст длинный?"}
+        E["triage (Haiku): стоит ли разбирать"]
+        F["distill (Sonnet): карточка<br/>суть, тезисы, что сделать,<br/>оценка пользы, интерес, план раскопки"]
+        G["склейка повторов<br/>(одна тема у разных авторов)"]
+        H{"оценка ≥ 7<br/>или интересно, но спрятано?"}
+        B --> C --> D
+        D -->|да| E --> F
+        D -->|нет| F
+        F --> G --> H
+    end
+
+    subgraph DIG["Шаг 3 · Раскопка"]
+        I1["① Telegram автора<br/>канал из био, посты около даты видео,<br/>Haiku выбирает нужный пост"]
+        I2["② Кадры видео (Haiku)<br/>если название показано на экране"]
+        I3["③ Поиск по GitHub<br/>только кандидаты"]
+        J{"нашлось?"}
+        K1["Sonnet проверяет находку"]
+        K2["Opus ищет в вебе с нуля"]
+        L["Отчёт: вердикт, риск обмана,<br/>проверенные утверждения, ссылки с источником"]
+        I1 -->|нет| I2 -->|нет| I3 --> J
+        I1 -->|ссылка в посте| J
+        I2 -->|ссылка на кадре| J
+        J -->|да| K1 --> L
+        J -->|нет| K2 --> L
+    end
+
+    subgraph OUT["Шаг 4 · Человек"]
+        M["Веб-лента 127.0.0.1:8765<br/>Входящие · Сделать · Архив · Отсеяно"]
+        N["Сообщение в Telegram<br/>о готовой раскопке"]
+        O["Оценки 👍 👎 ⭐ 📌<br/>дописывают профиль (шаг 1)"]
+        Q["🧪 Прототип (Opus)<br/>папка prototypes/NNN-…"]
+        R["Человек запускает прототип<br/>по его README"]
+        M --> O
+        M -->|кнопка 🧪| Q --> R
+    end
+
+    A1 --> B
+    P -.->|в каждый промпт| F
+    H -->|нет| M
+    H -->|да| I1
+    L --> M
+    L --> N
 ```
-[Telethon daemon] --> [SQLite] --> [exporter] --> Markdown/JSONL
- live listener         messages      (no LLM)          |
- new / edit / delete   edits                           v
-                       deletions          in-session LLM agent (Claude Code /
-                                          Codex, subscription) classifies signals,
-                                          links result-updates by tag, flags lies
-                                                        |
-                                          later: price verify (ccxt, pure code)
+
+Словами, по шагам:
+
+1. **Канал.** Человек добавляет канал в ленту (`@name` для TikTok, `yt:@name` для
+   YouTube) или берёт его из вкладки «Разведка», где модель сама ищет похожие каналы
+   в вебе и оценивает их на пробных видео.
+2. **Описание интересов.** Файл `data/tiktok/profile.md`: о чём вы, что вам полезно, что
+   нет. Он идёт в каждый промпт. Ваши оценки карточек (👍 👎 ⭐) дописывают к нему раздел
+   «По оценкам».
+3. **Текст.** Демон раз в 2 часа проверяет каналы, берёт субтитры или распознаёт речь
+   локально через whisper. Видео без речи пропускаются.
+4. **Карточка.** Sonnet пишет суть видео, 3–5 тезисов, что попробовать, оценку пользы
+   0–10 и интерес к теме по профилю. Длинные видео сначала проходят дешёвый отбор Haiku.
+   Одинаковые темы от разных авторов склеиваются в одну карточку.
+5. **Решение копать.** На раскопку идут карточки с оценкой от 7, а ещё скромные, если тема
+   вам интересна, а главное автор спрятал («ссылка в тг», «название не скажу»).
+6. **Раскопка.** Сначала бесплатное и дешёвое: открытый Telegram-канал автора, затем кадры
+   видео, затем GitHub. Нашлось — Sonnet только проверяет. Не нашлось — Opus ищет в вебе.
+   Итог: вердикт («стоит ли тратить вечер»), риск обмана, какие обещания подтвердились, и
+   ссылки с указанием, откуда каждая.
+7. **Результат.** Карточка с отчётом появляется в веб-ленте, о готовой раскопке свежего
+   видео приходит сообщение в Telegram. Карточку можно отложить в «📌 Сделать», в архив
+   или отсеять.
+8. **Прототип (по желанию).** Кнопка 🧪 на карточке: Opus собирает маленький локальный
+   прототип в `prototypes/NNN-название/` с README «как запустить». Запускает его человек
+   сам, у модели нет доступа к терминалу. Сейчас прототипы на паузе (`poc_enabled = 0`).
+
+Сколько стоит (средние по базе, по прайсу; фактически входит в подписку): карточка около
+$0.014, раскопка с находкой в Telegram около $0.04, раскопка в вебе на Opus около $0.16,
+прототип около $0.94.
+Дневные лимиты на каждый этап защищают подписку. Кнопка «🔥 Потратить остаток»
+нарочно тратит остаток 5-часового окна подписки на раскопки и старые видео, ночью это
+включается само.
+
+## Быстрый старт
+
+Нужны macOS, Python 3.12+, `ffmpeg`, консольный `claude` с выполненным входом по подписке
+(`claude auth status`).
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e .
 ```
 
-> By design the app embeds **no LLM API**. Collection and export are plain
-> Python; the "is this signaller lying?" analysis is done by an LLM agent in a
-> session reading the exporter output, so there is no per-token API billing.
+```bash
+.venv/bin/tiktokpars-web
+```
 
-> The collector is strictly read-only: it never sends messages, reacts, or
-> joins/leaves chats. Reading and storing messages from a group your account is
-> already in behaves like a normal client; keep one session and modest limits.
+Открыть http://127.0.0.1:8765, во вкладке «Каналы» добавить канал в ленту.
 
-## Setup
+```bash
+.venv/bin/tiktokpars-pipeline install-agent
+```
 
-1. Get API credentials at <https://my.telegram.org> → *API development tools*.
-2. Create your env file and fill it in:
-   ```bash
-   cp .env.example .env
-   ```
-3. Install:
-   ```bash
-   python -m venv .venv && .venv/bin/pip install -e .
-   ```
-4. Log in once and list the chats your account can see (copy ids into `TG_TARGET_CHATS`):
-   ```bash
-   .venv/bin/python -m tgpars.scripts.login
-   ```
-5. Run the collector:
-   ```bash
-   .venv/bin/python -m tgpars.collector.daemon
-   ```
+Ставит демон конвейера в автозапуск (LaunchAgent), дальше всё идёт само. Проверить, что
+он работает: `.venv/bin/tiktokpars-pipeline status`.
 
-## Status
+Вкладки веб-интерфейса:
 
-- [x] Phase 0 — project scaffold, config, login/dialog lister
-- [x] Phase 1 — collector daemon + SQLite schema (new / edited / deleted)
-- [x] Phase 1.5 — read-only history backfill (`tgpars-backfill`)
-- [x] Phase 2 — DB exporter for in-session LLM analysis (`tgpars-export`)
-- [x] Phase 3 — price verification (`verify.py`, ccxt, pure code)
-- [x] Phase 4 — per-trader manipulation scorecard (`tgpars-score`): reply-context
-      attribution, strategy-bot buckets, sum-R, repost dedup
-- [x] Phase 4b — bulk price-verified REAL win-rate (`tgpars-verify-batch`)
-- [x] 24/7 hosting — macOS launchd agent (`deploy/`)
+| Вкладка | Что там |
+|---|---|
+| Лента | карточки и отчёты раскопки, кнопки оценок, 🧪 |
+| Каналы | каналы и их видео: текст, скачивание, просмотр |
+| Разведка | найденные похожие каналы с пробной оценкой |
+| Очереди | что сейчас в работе, ошибки |
+| Статистика | расход токенов и загрузка подписки |
+| Настройки | пороги, лимиты, режим «потратить остаток» |
 
-CLIs: `tgpars-login`, `tgpars-collect` (daemon), `tgpars-backfill`,
-`tgpars-export`, `tgpars-score`, `tgpars-verify-batch`.
+## Что лежит в репозитории
+
+В `src/` три отдельных приложения. Общие у них только `.venv`, `.env` и `pyproject.toml`;
+базы и данные у каждого свои.
+
+| Пакет | Что делает | Статус | Документация |
+|---|---|---|---|
+| `tiktokpars` | лента полезного из TikTok и YouTube, раскопка, разведка, прототипы (всё, что выше) | основной, работает каждый день | [docs/tiktokpars.md](docs/tiktokpars.md) |
+| `tgpars` | сбор сообщений из **закрытых** Telegram-групп с крипто-сигналами и поиск манипуляций: удалённые и переписанные сигналы, накрученный винрейт | отдельный продукт, работает на сервере | [docs/tgpars.md](docs/tgpars.md) |
+| `claimcheck` | тейки блогера из его роликов и проверка: можно ли ему верить, с цитатой на каждый вывод | прототип | [docs/claimcheck.md](docs/claimcheck.md), [architecture.md](architecture.md) |
+
+Внутри `tiktokpars`:
+
+| Модуль | Роль |
+|---|---|
+| `service.py`, `backends/`, `media.py` | списки видео (yt-dlp), скачивание, текст |
+| `distill/pipeline.py`, `queue.py` | конвейер и очередь этапов |
+| `distill/prompts.py`, `llm.py` | промпты и вызов `claude -p` с учётом расхода |
+| `distill/dig_sources.py`, `authors.py`, `tgchannel.py` | раскопка: Telegram автора, кадры, GitHub |
+| `distill/scout.py` | разведка новых каналов |
+| `distill/poc.py`, `burn.py`, `notify.py` | прототипы, «потратить остаток», сообщения в Telegram |
+| `web/` | FastAPI и одностраничный интерфейс |
+
+Тесты: `.venv/bin/python -m pytest tests/tiktokpars`.
+
+## Что дальше
+
+- Открытые Telegram-каналы как полноценные каналы ленты, наравне с видео.
+- Один «автор» на все платформы и отсев дублей (один ролик в YouTube Shorts и TikTok).
+- Видимый и редактируемый профиль «Что мне интересно», который сам дополняется по оценкам.
+- Ресёрч по Reddit и X для раскопки.
+
+Закрытые группы и комментарии в ленту не входят намеренно.
