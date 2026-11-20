@@ -850,13 +850,28 @@ function stageWords(stage, s) {
   return `<span class="sbadge ${esc(s.status)}">${esc(text)}</span>`;
 }
 
+// Раскопка: what the cheap sources (author's Telegram, frames, GitHub) and the dig found.
+const REF_SRC = { tg: "пост автора в Telegram", frames: "с кадров видео", github: "GitHub", web: "веб" };
+function refsHtml(dig) {
+  const refs = arr(dig.refs);
+  const src = dig.dig_sources || {};
+  const tried = arr(src.tried).map((t) => ({ author_tg: "Telegram автора", frames: "кадры", github: "GitHub" }[t] || t));
+  if (!refs.length && !tried.length) return "";
+  const items = refs.map((r) => `<li>${safeUrl(r.url) ? link(r.url, r.title || r.url) : esc(r.title)}
+    <span class="claim-st">— ${esc(REF_SRC[r.source] || r.source)}${r.where && safeUrl(r.where) ? " · " + link(r.where, "пост") : r.where ? " · " + esc(r.where) : ""}</span></li>`).join("");
+  return `<div class="fsec"><h4>🔗 Раскопка</h4>${items ? `<ul>${items}</ul>` : '<div class="small">ничего не нашлось</div>'}
+    <div class="small">проверено: ${esc(tried.join(", ") || "—")}${src.telegram ? ` · канал автора: ${link("https://t.me/" + src.telegram, "t.me/" + src.telegram)}` : ""}${arr(src.notes).length ? " · " + esc(arr(src.notes).join("; ")) : ""}</div></div>`;
+}
+
 function digHtml(dig) {
   if (!dig) return "";
   const risk = { low: "низкий", medium: "средний", high: "высокий" }[dig.scam_risk];
   const claims = arr(dig.claims_checked).map((c) => typeof c === "string" ? `<li>${esc(c)}</li>` :
     `<li>${esc(c.claim)} <span class="claim-st">— ${esc(c.status)}${safeUrl(c.source) ? " · " + link(c.source, "источник") : ""}</span></li>`).join("");
   const links = arr(dig.links).map((l) => typeof l === "string" ? `<li>${link(l)}</li>` : `<li>${link(l.url, l.title)}</li>`).join("");
+  const refs = refsHtml(dig);
   return `<div class="dig">
+    ${refs}
     <div class="fmeta"><b>🔎 Проверка в вебе</b>${risk ? `<span class="risk ${esc(dig.scam_risk)}">риск обмана: ${esc(risk)}</span>` : ""}
       ${dig.poc_worth ? '<span class="sbadge done">стоит прототипа</span>' : ""}</div>
     ${dig.verdict ? `<div class="verdict">${esc(dig.verdict)}</div>` : ""}
@@ -902,7 +917,8 @@ function cardHtml(c) {
   const pocLabel = c.poc ? "🧪 Прототип готов" : "🧪 Прототип";
   const risk = { low: "низкий", medium: "средний", high: "высокий" }[c.dig?.scam_risk];
   const pocWhere = c.poc && (c.poc.path || c.poc.dir || c.poc.folder);
-  const results = (c.dig ? `<div class="result">🔎 <b>Проверено:</b> ${esc(c.dig.verdict || "готово")}${risk ? ` · риск обмана: ${esc(risk)}` : ""}${(c.dig.poc_worth && !c.poc) ? " · стоит прототипа" : ""}</div>` : "")
+  const nRefs = arr(c.dig?.refs).filter((r) => r.source === "tg" || r.source === "frames").length;
+  const results = (c.dig ? `<div class="result">🔎 <b>Проверено:</b> ${nRefs ? `🔗 найдено ${esc(nRefs)} · ` : ""}${esc(c.dig.verdict || "готово")}${risk ? ` · риск обмана: ${esc(risk)}` : ""}${(c.dig.poc_worth && !c.poc) ? " · стоит прототипа" : ""}</div>` : "")
     + (c.poc ? `<div class="result">🧪 <b>Прототип:</b> ${esc(c.poc.summary || "готов")}${pocWhere ? ` · <code>${esc(pocWhere)}</code>` : ""}</div>` : "");
   return `<article class="panel fcard ${esc(c.platform)}" data-id="${esc(c.video_id)}">
     ${open ? `<a class="fthumb" href="${esc(open)}" target="_blank" rel="noopener noreferrer">` : '<div class="fthumb">'}

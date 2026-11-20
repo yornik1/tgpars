@@ -324,3 +324,50 @@ class ScoutCandidate(Base):
 
     found_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Author(Base):
+    """One person behind several channels (TikTok, YouTube, an open Telegram channel).
+
+    ``tg_checked_at`` = when the bio links were last searched for a Telegram channel,
+    so a channel without one is not fetched again on every dig.
+    """
+
+    __tablename__ = "authors"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128))
+    tg_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class AuthorChannel(Base):
+    """A channel of an author; ``source`` says how the link was found."""
+
+    __tablename__ = "author_channels"
+    __table_args__ = (UniqueConstraint("platform", "username", name="uq_author_channel"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    author_id: Mapped[int] = mapped_column(ForeignKey("authors.id"), index=True)
+    platform: Mapped[str] = mapped_column(String(16))  # tiktok | youtube | telegram
+    username: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(16), default="self")  # self | bio | hub | manual
+    via: Mapped[str | None] = mapped_column(Text, nullable=True)  # the page the link came from
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class TgPost(Base):
+    """A post of an open Telegram channel, read from its public web page (t.me/s/…)."""
+
+    __tablename__ = "tg_posts"
+    __table_args__ = (UniqueConstraint("channel", "msg_id", name="uq_tg_post"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    channel: Mapped[str] = mapped_column(String(64), index=True)
+    msg_id: Mapped[int] = mapped_column(Integer)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    links: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON list of URLs
+    views: Mapped[str | None] = mapped_column(String(16), nullable=True)  # as shown: "2.4K"
+    has_media: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

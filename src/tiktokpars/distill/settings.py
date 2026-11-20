@@ -21,6 +21,9 @@ Sessions = Callable[[], Session]
 
 DEFAULTS: dict[str, Any] = {
     "dig_threshold": 7.0,  # distill score at/above which a card is dug (Opus)
+    # A card whose TOPIC is this interesting (distill «interest») and whose dig_plan says
+    # something is hidden or unchecked is dug too, whatever its score.
+    "dig_interest_min": 6.0,
     "today_limit": 10,  # cards in «Новые находки»
     "today_min_score": 5.0,  # weaker new cards go to the archive only
     "burn_cap": 1.0,  # «🔥 Потратить остаток»: stop when the 5-hour window is this full (0-1)
@@ -62,7 +65,7 @@ def _convert(key: str, raw: Any) -> Any:
 
 
 MINIMUMS = {"discover_every_min": 10}  # re-listing more often risks a TikTok ban
-MAXIMUMS = {"dedup_threshold": 1.0, "dig_threshold": 10.0, "today_min_score": 10.0, "burn_cap": 1.0,
+MAXIMUMS = {"dedup_threshold": 1.0, "dig_threshold": 10.0, "dig_interest_min": 10.0, "today_min_score": 10.0, "burn_cap": 1.0,
             "burn_dig_min_score": 10.0, "auto_burn": 1, "poc_enabled": 1, "auto_burn_from_hour": 23,
             "auto_burn_to_hour": 23, "auto_burn_week_max": 1.0}
 

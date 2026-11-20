@@ -52,10 +52,21 @@ DISTILL_SYSTEM = f"""Ты делаешь выжимку видео для одн
  "timecodes": [{{"t": "мм:сс", "what": "..."}}],
  "novelty": "что здесь нового по сравнению с общеизвестным, 1 фраза",
  "score": число 0-10 (польза для этого человека),
- "why_score": "почему такая оценка, до 25 слов"
-}}"""
+ "why_score": "почему такая оценка, до 25 слов",
+ "interest": число 0-10 (насколько ТЕМА интересна этому человеку по профилю, даже если в самом видео мало деталей),
+ "dig_plan": {{"worth": bool, "look_for": "что конкретно найти, если копать", "query_en": "запрос для поиска, 3-6 слов по-английски",
+   "sources": ["где вероятнее найти: author_tg | frames | github | web"], "why": "до 15 слов"}}
+}}
+dig_plan.worth = true, только если тема интересна (interest >= 6) И важное не сказано или не проверено: автор упомянул,
+но не назвал репозиторий, сайт, сервис, модель («ссылка в тг», «в описании», «в профиле»), или цифры без источника.
+sources: author_tg — автор отсылает в свой Telegram или прячет ссылку; frames — искомое, вероятно, показано на экране
+(сайт, репозиторий, интерфейс, команда); github — это код или open-source; web — нужны отзывы, Reddit, X, новости.
+Иначе worth = false и остальные поля dig_plan пустые."""
 
-DIG_SYSTEM = f"""Ты исследователь. По карточке видео проверь главное через веб-поиск (WebSearch/WebFetch):
+DIG_SYSTEM = f"""Ты исследователь. По карточке видео проверь главное через веб-поиск (WebSearch/WebFetch).
+Если ниже есть раздел «Найдено раскопкой» — это уже найденные ссылки (пост автора в Telegram, текст с кадров
+видео, поиск по GitHub): начни с них, открой главную через WebFetch и подтверди, что это то самое; заново не ищи.
+Проверь:
 существуют ли названные инструменты и проекты, правдоподобны ли цифры и обещания, что пишут
 реальные пользователи (Reddit, HN, GitHub issues, отзывы), есть ли признаки скама, есть ли
 open-source аналоги и репозитории. Не больше 6 поисков. Ссылайся только на открытые тобой страницы.
@@ -65,9 +76,23 @@ open-source аналоги и репозитории. Не больше 6 пои
  "claims_checked": [{{"claim": "...", "status": "подтверждено|сомнительно|опровергнуто|не найдено", "source": "url"}}],
  "scam_risk": "low|medium|high",
  "links": [{{"title": "...", "url": "..."}}],
+ "refs": [{{"title": "что это", "url": "ссылка на то, что автор показывал или прятал", "source": "tg|frames|github|web"}}],
  "poc_worth": bool,
  "poc_brief": "если poc_worth: что собрать за вечер локально (1 экран, stdlib Python), 3-5 предложений; иначе пусто"
 }}"""
+
+MATCH_SYSTEM = f"""По карточке видео найди среди постов Telegram-канала того же автора пост об этом же видео
+(автор часто дублирует ролик постом со ссылками). Совпадение — по теме и названиям, а не по дате.
+{_JSON_RULE}
+Схема: {{"post_id": номер поста или null, "refs": [{{"text": "что это", "url": "ссылка из поста по теме видео"}}],
+"why": "до 15 слов"}}"""
+
+FRAMES_SYSTEM = f"""В текущей папке кадры из видео (имена файлов — по порядку). Прочитай каждый инструментом Read.
+Выпиши всё, что можно найти поиском и что относится к искомому: адреса сайтов, репозитории GitHub/HuggingFace
+(owner/name), названия сервисов, моделей, команды. Переписывай точно как на экране. Ничего не выдумывай.
+{_JSON_RULE}
+Схема: {{"refs": [{{"text": "как написано", "kind": "url|repo|service|model|command|other", "frame": "имя файла"}}],
+"note": "1 фраза"}}"""
 
 POC_SYSTEM = """Ты собираешь маленький локальный прототип в ТЕКУЩЕЙ папке, ничего вне неё не трогаешь.
 Конвенции: `server.py` на чистом Python stdlib (http.server), свободный порт из env PORT или поиском
@@ -143,11 +168,21 @@ def distill_message(
     )
 
 
-def dig_message(video: dict[str, Any], card: dict[str, Any], profile: str) -> str:
+def dig_message(video: dict[str, Any], card: dict[str, Any], profile: str,
+                found: str = "") -> str:
+    tail = f"\n\n## Найдено раскопкой\n{found}" if found else ""
     return (
         f"## Профиль\n{profile}\n\n## Видео\n{_video_header(video)}\n\n"
-        f"## Карточка\n{json.dumps(card, ensure_ascii=False, indent=1)}"
+        f"## Карточка\n{json.dumps(card, ensure_ascii=False, indent=1)}{tail}"
     )
+
+
+def match_message(card: dict[str, Any], look_for: str, posts: list[dict[str, Any]]) -> str:
+    lines = [f"[{p['id']}] {p['date']}: {p['text']}" + (f"\n  ссылки: {', '.join(p['links'])}" if p["links"] else "")
+             for p in posts]
+    return (f"## Карточка видео\n{card.get('headline') or ''}\n"
+            f"{json.dumps(card.get('theses') or [], ensure_ascii=False)}\n\n"
+            f"## Что ищем\n{look_for or card.get('headline') or ''}\n\n## Посты\n" + "\n".join(lines))
 
 
 def poc_message(card: dict[str, Any], dig: dict[str, Any]) -> str:

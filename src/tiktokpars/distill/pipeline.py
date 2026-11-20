@@ -51,9 +51,9 @@ from ..db.models import (
 )
 from ..media import TooLongForWhisper
 from ..targets import Channel
-from . import burn, dedup, poc, queue
+from . import burn, dedup, dig_sources, poc, queue
 from . import settings as cfg
-from .llm import extract_json, run_claude
+from .llm import STAGES, extract_json, run_claude
 from .notify import error_kind
 from .profile import compact_profile
 from .prompts import (
@@ -496,6 +496,12 @@ def handle_distill(pipe: Pipeline, item: PipelineItem) -> None:
     score = _score(data.get("score"))
     headline = data.get("headline")
     threshold = cfg.get(sessions, "dig_threshold")
+    interest = _score(data.get("interest"))
+    plan = data.get("dig_plan") if isinstance(data.get("dig_plan"), dict) else {}
+    # Раскопка: an interesting topic with something hidden or unchecked is dug even when
+    # the video itself is thin (a hidden link is exactly what lowers its score).
+    dig_hidden = bool(plan.get("worth")) and interest is not None \
+        and interest >= cfg.get(sessions, "dig_interest_min")
     card: dict[str, int] = {}
 
     def write(session: Session) -> None:
@@ -509,7 +515,7 @@ def handle_distill(pipe: Pipeline, item: PipelineItem) -> None:
         if _has_feedback(session, item.video_id, "star", "poc"):
             # ⭐/🧪 pressed before the card existed: dig regardless of the score.
             queue.enqueue_in(session, item.video_id, "dig", bypass_limit=True)
-        elif useful and score is not None and score >= threshold:
+        elif (useful and score is not None and score >= threshold) or dig_hidden:
             queue.enqueue_in(session, item.video_id, "dig", priority=item.priority)
 
     if not _complete(sessions, item, write):
@@ -541,18 +547,31 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
         profile = compact_profile(pipe.store.settings.data_dir, session)
         card_data = json.loads(card.json or "{}")
         headline = card.headline
+    # Cheap sources first (author's Telegram, frames, GitHub); a confirmed find lets a
+    # cheaper model just check it instead of Opus searching the web from scratch.
+    evidence = dig_sources.gather(pipe.store, item.video_id, card_data)
+    dig_model = "sonnet" if evidence.confirmed else STAGES["dig"].model
     res = run_claude(
-        pipe.store, "dig", dig_message(info, card_data, profile),
-        system=DIG_SYSTEM, video_id=item.video_id,
+        pipe.store, "dig", dig_message(info, card_data, profile, evidence.as_text()),
+        system=DIG_SYSTEM, video_id=item.video_id, model=dig_model,
     )
     if not res.ok:
         raise _llm_failed(res)
     data = res.data or {}
+    merged = list(evidence.refs)
+    seen = {(r.get("url") or "").rstrip("/").lower() for r in merged}
+    for r in data.get("refs") or []:
+        if isinstance(r, dict) and r.get("url") and r["url"].rstrip("/").lower() not in seen:
+            merged.append({"title": r.get("title") or r["url"], "url": r["url"],
+                           "source": r.get("source") or "web", "where": None})
+            seen.add(r["url"].rstrip("/").lower())
+    data["refs"] = merged
+    data["dig_sources"] = evidence.as_json()
     poc_on = bool(cfg.get(sessions, "poc_enabled"))
 
     def write(session: Session) -> None:
         _upsert_analysis(
-            session, item.video_id, "dig", model="opus",
+            session, item.video_id, "dig", model=dig_model,
             json=json.dumps(data, ensure_ascii=False), headline=headline,
         )
         if not poc_on:
