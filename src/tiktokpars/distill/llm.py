@@ -334,6 +334,14 @@ VIBE_TOOLS = {"WebSearch": "web_search", "WebFetch": "web_fetch", "Read": "read_
               "Write": "write_file", "Edit": "edit"}
 
 
+# Tool stages on Vibe: turns = preset max_turns × this, and the prompt gets a step budget.
+VIBE_TURNS_FACTOR = 2
+VIBE_DEFAULT_STEPS = 12
+VIBE_STEP_BUDGET = (
+    "\n\nБюджет: не больше {steps} вызовов инструментов. Как только он исчерпан "
+    "(или ответ уже ясен), прекрати поиск и сразу выдай итоговый ответ в нужном формате."
+)
+
 # Extra seconds past --time-limit before we kill vibe ourselves.
 VIBE_BACKSTOP_S = 30
 
@@ -450,10 +458,18 @@ def _vibe_invoker(store, model: str, system: str):
     alias = vibe_model(model, store.settings.vibe_models)
 
     def invoke(tools, max_turns, prompt, cwd, timeout):
+        text = system
+        if tools:
+            # Vibe counts every tool call as a turn (Claude's turns hold several), and
+            # its model is not told about the limit: a 12-turn dig ran out of turns
+            # before its JSON. Give it room and an explicit step budget.
+            steps = max_turns or VIBE_DEFAULT_STEPS
+            max_turns = steps * VIBE_TURNS_FACTOR
+            text = system + VIBE_STEP_BUDGET.format(steps=steps)
         tmp = Path(tempfile.mkdtemp(prefix="vibe-", dir=cwd))
         try:
             system_file = tmp / "system.txt"
-            system_file.write_text(system, encoding="utf-8")
+            system_file.write_text(text, encoding="utf-8")
             argv = build_vibe_argv(alias, str(system_file), str(tmp / "out"), tools=tools,
                                    max_turns=max_turns, timeout=timeout,
                                    vibe_bin=store.settings.vibe_bin)

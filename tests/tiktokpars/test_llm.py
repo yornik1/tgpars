@@ -383,6 +383,9 @@ def test_vibe_agentic_retry_reformats_without_tools(fake_vibe, monkeypatch):
     first, second = _calls(dump)
     assert _flag(first["argv"], "--model") == "mistral-large-4"
     assert "web_search" in first["argv"] and "web_fetch" in first["argv"]
+    assert _flag(first["argv"], "--max-turns") == str(llm.STAGES["dig"].max_turns * 2)
+    assert first["system"].startswith("SYS") and "не больше 12 вызовов" in first["system"]
+    assert second["system"] == "SYS" and _flag(second["argv"], "--max-turns") == "3"
     assert _flag(second["argv"], "--enabled-tools") == "none"
     assert "Вот мой ответ без JSON." in second["stdin"]
     rows = _rows(store, LLMCall)
