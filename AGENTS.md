@@ -1,0 +1,139 @@
+# AGENTS.md: tgpars
+
+The single source of truth for coding agents (Claude Code, Mistral Vibe, Codex).
+`CLAUDE.md` only points here. `README.md` is the description for people; `docs/` holds the
+details for each app.
+
+## What this is
+
+One repo, one `.venv`, one `pyproject.toml`, three separate apps in `src/`. Each app has its own DB and data:
+
+| Package | What it does | Status |
+|---|---|---|
+| `tiktokpars` | TikTok + YouTube library and the "useful feed": list videos (yt-dlp), download, transcripts (subtitles or local whisper), LLM cards, digs, scouting, web UI | main app, runs daily on the Mac |
+| `tgpars` | Telethon collector for **closed** Telegram crypto-signal groups: catches deleted and edited posts, scores fake winrates | separate product, runs on a VPS |
+| `claimcheck` | a blogger's claims from their videos, fact-checked with a quote for each verdict | prototype |
+
+`tiktokpars` is also a **library for global skills** (`video-transcript`, `video-research`,
+`/last30days`), which call its console scripts from `.venv/bin/`. Keep these entry points
+and their flags working: `tiktokpars-search`, `tiktokpars-research`,
+`tiktokpars-transcript`, `tiktokpars-download`, `tiktokpars-collect`, `tiktokpars-export`,
+`tiktokpars-web`, `tiktokpars-pipeline`, `tiktokpars-scout` (see `[project.scripts]` in
+`pyproject.toml`).
+
+## Layout
+
+```
+src/tiktokpars/   service.py backends/ media.py (videos, text), distill/ (pipeline, queue,
+                  llm.py = `claude -p` calls, prompts, dig, scout, poc, burn, notify), web/ (FastAPI + one page)
+src/tgpars/       collector/ (Telethon daemon), analysis/ (export, metrics, verify, explain), db/, scripts/
+src/claimcheck/   cli.py, llm.py (provider adapters), config.toml (roles → models), web/
+tests/            test_claimcheck*.py, tiktokpars/ (pytest)
+deploy/           launchd plists, systemd units, deploy/README.md
+docs/             tiktokpars.md, tgpars.md, claimcheck.md
+data/  sessions/  .env   local state, gitignored, never touch (see below)
+```
+
+## Install, run, test
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e ".[tiktok,analysis,dev]"
+.venv/bin/python -m playwright install chromium   # only for the TikTok-Api backend
+```
+
+Tests (no network, no LLM calls). Run them before every commit that touches code:
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+State on 2026-11-25: 336 pass, 5 fail in `tests/test_claimcheck_web.py` (the
+claimcheck page no longer shows the expected text). These failures already exist on
+`main`; do not take them for a regression of your own.
+Only one app: `.venv/bin/python -m pytest -q tests/tiktokpars` or `tests/test_claimcheck*.py`.
+Lint: `.venv/bin/ruff check src tests`.
+
+Web UIs (these ports are fixed, do not use any others):
+
+| App | Command | URL |
+|---|---|---|
+| tiktokpars feed | `.venv/bin/tiktokpars-web` (always running as LaunchAgent `com.tiktokpars.web`) | http://127.0.0.1:8765 |
+| claimcheck | `.venv/bin/python -m claimcheck.web --port 8794 --worker` | http://127.0.0.1:8794 |
+
+Port 8765 is normally already taken by the LaunchAgent. To restart it:
+`launchctl kickstart -k gui/$(id -u)/com.tiktokpars.web`. The pipeline daemon is
+`com.tiktokpars.pipeline`; check it with `.venv/bin/tiktokpars-pipeline status`.
+
+Test against a scratch DB, never the real one:
+`TT_DATABASE_URL=sqlite:///<tmp>/db.sqlite TT_DATA_DIR=<tmp> ...`. The person curates
+`data/tiktok.db` by hand (channels, ratings).
+
+## LLM calls
+
+- `tiktokpars` calls the Claude subscription through the `claude -p` CLI (`distill/llm.py`,
+  binary `TT_CLAUDE_BIN`). It strips `ANTHROPIC_API_KEY` on purpose and uses no API keys.
+  Every call is logged in `llm_calls`.
+- `claimcheck` maps roles to `provider:model` in `src/claimcheck/config.toml`. The providers
+  are `claude_cli` and `openai_http` (any OpenAI-compatible endpoint, Mistral included;
+  there is a commented example in the config). `openai_http` has no web tools, so the
+  `checker` role must stay on `claude_cli`.
+- `tgpars` has no LLM by design: an agent in a session analyses the exporter output.
+
+## External tools
+
+- Speech-to-text: `~/me/job/prepare/bin/whisper.sh` (whisper.cpp) with
+  `~/.cache/whisper-models/ggml-large-v3.bin` (`TT_WHISPER_SCRIPT`). **Do not install
+  other Whisper packages and do not download models.** Transcription is the slow step:
+  estimate a batch (number of videos × length) before you start it.
+- `ffmpeg`, `yt-dlp` (installed through the `tiktok` extra), the `claude` CLI logged in to
+  the subscription.
+
+## Deploy
+
+- `tiktokpars` runs on the Mac (LaunchAgents in `deploy/*.plist`). A move to the VPS was
+  prepared and then cancelled because whisper is too slow there. The systemd units
+  `deploy/tiktokpars-*.service` are not installed.
+- The `tgpars` collector runs on the VPS under systemd (`tgpars-collector`). The steps
+  are in `deploy/README.md`. **One Telethon session means one writer.** Stop the
+  service before a backfill, and never run the Mac agent and the VPS at the same time.
+
+## Never touch
+
+- `.env`, `sessions/` (`*.session`, Telegram account access), any keys or tokens. Do not
+  read them into output and do not commit them.
+- `data/` (SQLite DBs `tgpars.db`, `tiktok.db`, media, transcripts), `prototypes/`,
+  `knowledge/`, `rag_*`. Do not delete anything from them and do not collect test data into them.
+- Running `tgpars.scripts.login` or the collector touches the live Telegram session.
+  Only do it on an explicit request.
+- **`origin` is a public, anonymised GitHub repo.** The real `src/tgpars/*` files are
+  kept as uncommitted local changes. Never commit `src/tgpars/*` and never put personal
+  data in committed files.
+
+## Working rules
+
+- Reply to the person in **Russian**. Code, identifiers and commit messages stay in English.
+- Work only on `main`: no branches, no worktrees. Each finished change is one commit
+  containing only your files: `git add <files>`, never `git add -A`. Other sessions
+  leave uncommitted edits in the checkout; do not touch them. Push only when asked.
+- Before you start any server, check which ports are taken:
+  `curl -s http://localhost:7777/api/state`. Use only this project's fixed ports
+  (8765, 8794), never 3000/5000/8000/8080/8888.
+- Before a long download, transcription batch, collection or backfill, estimate its
+  duration in one line. If it is over ~15 minutes, ask first and offer a smaller
+  sample.
+- Verify before you say "done": passing tests are not the result. For anything outside
+  the repo (web UI, Telegram, server, daemon), check the end state with a different
+  tool: open the page, read the log, read the DB row. If you have not checked, say so.
+- Project skill (local, gitignored): `.agents/skills/tgpars-explain/SKILL.md`. It walks
+  through a Telegram channel's manipulation with quotes and message ids.
+
+## Agent harness
+
+The `.ai-harness` file sets which agent `ai` (the global launcher `~/.local/bin/ai`)
+starts in this folder. Line 1 is `claude` or `vibe`; the optional line 2 is the model alias.
+
+- Now: `claude` (Claude Code, subscription).
+- Mistral Vibe: put `vibe` in `.ai-harness` and the model on the next line, for example
+  `deepseek-v4-1-flash-1017`, `mistral-medium-3.5` or `mistral-large-4`.
+- One-off override without editing the file: `AI_HARNESS=vibe ai`.
+- Vibe reads `AGENTS.md`; Claude Code reads `CLAUDE.md`, which imports this file.
