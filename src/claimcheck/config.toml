@@ -17,3 +17,7 @@ writer = ["claude_cli:sonnet"]
 # [providers.openai_http]
 # base_url = "https://api.openai.com/v1"
 # api_key_env = "OPENAI_API_KEY"
+# Mistral (Mistral API, not the Vibe subscription): use it as e.g. "openai_http:mistral-small-latest"
+# in reader/planner/writer; checker needs web tools, so it stays on claude_cli.
+# base_url = "https://api.mistral.ai/v1"
+# api_key_env = "MISTRAL_API_KEY"
