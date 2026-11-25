@@ -401,12 +401,21 @@ def parse_vibe_output(stdout: str) -> str:
     return text
 
 
+def _vibe_env() -> dict[str, str]:
+    """No API key (keeps the Vibe login) and no session journal: otherwise every
+    pipeline call leaves a session in ~/.vibe/logs and the Vibe app lists them all.
+    Tokens come from --output-dir export.json, which does not need the journal."""
+    env = _child_env(_SCRUBBED_ENV_VIBE)
+    env["VIBE_SESSION_LOGGING__ENABLED"] = "false"
+    return env
+
+
 def _invoke_vibe(argv: list[str], prompt: str, export_path: Path, *, cwd: str,
                  timeout: float) -> LLMResult:
     """Run the vibe CLI once; tokens and the outcome come from export.json."""
     # Vibe stops itself at --time-limit and still writes export.json; this is the backstop.
     run = _run_cli(argv, prompt, cwd=cwd, timeout=timeout + VIBE_BACKSTOP_S,
-                   env=_child_env(_SCRUBBED_ENV_VIBE), label="vibe")
+                   env=_vibe_env(), label="vibe")
     if isinstance(run, LLMResult):
         return run
     proc, stdout, stderr, elapsed = run

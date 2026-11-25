@@ -80,6 +80,8 @@ Test against a scratch DB, never the real one:
     `haiku=deepseek-v4-1-flash-1017,sonnet=mistral-medium-3.5,opus=mistral-large-4`).
     The ledger model is `vibe:<alias>`. Tokens come from `export.json` and the cost is
     $0. `MISTRAL_API_KEY` is stripped so Vibe keeps using its own login.
+    `VIBE_SESSION_LOGGING__ENABLED=false` is set for every call, so no session
+    journal lands in `~/.vibe/logs` and no rows show up in the Vibe app.
   - **Vibe token budget** (`distill/vibe_quota.py`). Vibe reports no subscription
     windows, so the quota is computed from `llm_calls` (rows with model `vibe:%`,
     input + output tokens) and written as an ordinary `QuotaSnapshot`. Burn, night

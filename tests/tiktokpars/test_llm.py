@@ -359,6 +359,7 @@ def test_vibe_good_call_parses_and_logs(fake_vibe, monkeypatch):
 
     [call] = _calls(dump)
     assert "MISTRAL_API_KEY" not in call["env"] and "ANTHROPIC_API_KEY" not in call["env"]
+    assert call["env"]["VIBE_SESSION_LOGGING__ENABLED"] == "false"  # no journal spam
     assert call["stdin"] == "ПРОМПТ " * 5000 and not any("ПРОМПТ" in a for a in call["argv"])
     assert call["system"] == "SYS"
     assert _flag(call["argv"], "--model") == "deepseek-v4-1-flash-1017"
