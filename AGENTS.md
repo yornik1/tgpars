@@ -79,8 +79,31 @@ Test against a scratch DB, never the real one:
     `TT_VIBE_MODELS` (default
     `haiku=deepseek-v4-1-flash-1017,sonnet=mistral-medium-3.5,opus=mistral-large-4`).
     The ledger model is `vibe:<alias>`. Tokens come from `export.json` and the cost is
-    $0. There is no quota snapshot, so burn mode keeps seeing old Claude quota data.
-    `MISTRAL_API_KEY` is stripped so Vibe keeps using its own login.
+    $0. `MISTRAL_API_KEY` is stripped so Vibe keeps using its own login.
+  - **Vibe token budget** (`distill/vibe_quota.py`). Vibe reports no subscription
+    windows, so the quota is computed from `llm_calls` (rows with model `vibe:%`,
+    input + output tokens) and written as an ordinary `QuotaSnapshot`. Burn, night
+    auto-burn, the web gauges and `status` all use that snapshot.
+    - The "5 h" slot holds the last 5 hours against month budget × 5 h / month length × `vibe_burst`.
+    - The "week" slot holds **the month**: the current UTC month against `vibe_tokens_month`.
+    - A full window or a full month refuses the call before it starts. It counts as a
+      system error ("rate limit"): the lane pauses for 10 minutes and burn stops. No row is written.
+  - **When the person asks to change the Vibe limit, do it this way** (no config file or
+    `.env` edit, no restart; the daemon reads the value at its next call):
+    ```bash
+    .venv/bin/tiktokpars-pipeline settings vibe_tokens_month 10000000   # tokens per month, 0 = no limit
+    .venv/bin/tiktokpars-pipeline settings vibe_burst 3                  # ≥1; how fast one 5h window may spend
+    .venv/bin/tiktokpars-pipeline settings                               # show all
+    TT_LLM_BACKEND=vibe .venv/bin/tiktokpars-pipeline status             # month/window used vs budget
+    ```
+    The same fields are in the web UI under «Настройки» → «Mistral Vibe». The values
+    live in the `pipeline_settings` table of `data/tiktok.db`. Defaults: 10M per month,
+    burst 3 (about 208k tokens per 5h window).
+    For sizing: on Vibe a card (distill) costs about 6–8k tokens, a web dig about
+    35k. Vibe adds about 5.6k tokens of its own to every call. A Claude month here was
+    about 10M tokens with burn and 2–4M without it. If the person names a monthly
+    allowance in dollars, convert it at the current Vibe prices and say which
+    figure you assumed.
   - Switching the running daemon: set `TT_LLM_BACKEND=vibe` in `.env`, then restart
     `com.tiktokpars.pipeline` (and `com.tiktokpars.web` for the 🧪/scout buttons). Say so
     before you restart anything.

@@ -47,6 +47,11 @@ DEFAULTS: dict[str, Any] = {
     # (tests/tiktokpars/fixtures/dedup_pairs.json): duplicates 0.72-0.90, related but
     # different ideas 0.38-0.73 -> 0.75 = no false merges; recheck with calibrate_dedup.
     "dedup_threshold": 0.75,
+    # Mistral Vibe backend only (TT_LLM_BACKEND=vibe), see distill/vibe_quota.py:
+    # tokens (input + output) per calendar month, 0 = no limit; and how many even
+    # shares of the month one 5-hour window may spend (burn and bursts).
+    "vibe_tokens_month": 10_000_000,
+    "vibe_burst": 3.0,
 }
 # Runtime marks (ISO UTC timestamps), written by the daemon.
 HEARTBEAT = "heartbeat"
@@ -64,7 +69,7 @@ def _convert(key: str, raw: Any) -> Any:
     return type(default)(raw)
 
 
-MINIMUMS = {"discover_every_min": 10}  # re-listing more often risks a TikTok ban
+MINIMUMS = {"discover_every_min": 10, "vibe_burst": 1.0}  # re-listing more often risks a TikTok ban
 MAXIMUMS = {"dedup_threshold": 1.0, "dig_threshold": 10.0, "dig_interest_min": 10.0, "today_min_score": 10.0, "burn_cap": 1.0,
             "burn_dig_min_score": 10.0, "auto_burn": 1, "poc_enabled": 1, "auto_burn_from_hour": 23,
             "auto_burn_to_hour": 23, "auto_burn_week_max": 1.0}

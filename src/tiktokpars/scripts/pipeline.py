@@ -28,7 +28,7 @@ from sqlalchemy import delete, func, select
 
 from ..config import PROJECT_ROOT, load_settings
 from ..db.models import LLMCall, QuotaSnapshot, Video, WatchedChannel
-from ..distill import burn, pipeline, queue
+from ..distill import burn, pipeline, queue, vibe_quota
 from ..distill import settings as cfg
 from ..distill.notify import make_event_handler
 from ..media import video_info
@@ -87,6 +87,9 @@ def status_data(store: Store) -> dict[str, Any]:
         },
         "watched": watched,
         "settings": cfg.get_all(sessions),
+        "llm_backend": store.settings.llm_backend,
+        "vibe_budget": (vibe_quota.snapshot(sessions)
+                        if store.settings.llm_backend == "vibe" else None),
     }
 
 
@@ -106,7 +109,12 @@ def _print_status(data: dict[str, Any]) -> None:
     if q:
         five = f"{q['five_hour'] * 100:.0f}%" if q["five_hour"] is not None else "?"
         week = f"{q['seven_day'] * 100:.0f}%" if q["seven_day"] is not None else "?"
-        print(f"квота: 5 ч {five}, неделя {week} (снимок {q['ts']})")
+        long_name = "месяц" if data.get("llm_backend") == "vibe" else "неделя"
+        print(f"квота: 5 ч {five}, {long_name} {week} (снимок {q['ts']})")
+    vb = data.get("vibe_budget")
+    if vb:
+        print(f"бюджет Vibe: месяц {vb['month_used']:,} из {vb['month_budget']:,} токенов, "
+              f"окно 5 ч {vb['window_used']:,} из {vb['window_budget']:,}")
 
 
 # --- launchd ----------------------------------------------------------------------
@@ -200,6 +208,9 @@ def main(argv: list[str] | None = None) -> int:
     uw.add_argument("channel")
     bp = sub.add_parser("burn", help="«жечь»: spend the 5-hour window on digs / old videos / PoC")
     bp.add_argument("action", choices=("start", "stop", "status"))
+    se = sub.add_parser("settings", help="show pipeline settings, or set one: settings KEY VALUE")
+    se.add_argument("key", nargs="?")
+    se.add_argument("value", nargs="?")
     sub.add_parser("install-agent", help="install and start the LaunchAgent")
     sub.add_parser("uninstall-agent", help="stop and remove the LaunchAgent")
     args = p.parse_args(argv)
@@ -238,6 +249,22 @@ def main(argv: list[str] | None = None) -> int:
                 on_event("burn_done", reason="manual")
             burn.stop(store.sessions)
         print(json.dumps(burn.status(store.sessions), ensure_ascii=False))
+        return 0
+    if args.cmd == "settings":
+        if args.key is None:
+            for key, value in cfg.get_all(store.sessions).items():
+                print(f"{key} = {value}")
+            return 0
+        if args.value is None:
+            print(cfg.get(store.sessions, args.key))
+            return 0
+        try:
+            print(f"{args.key} = {cfg.set_value(store.sessions, args.key, args.value)}")
+        except (KeyError, ValueError) as exc:
+            print(f"ошибка: {exc}", file=sys.stderr)
+            return 2
+        if args.key.startswith("vibe_") and settings.llm_backend == "vibe":
+            vibe_quota.record(store.sessions)  # the web page and burn see the new budget now
         return 0
     if args.cmd == "status":
         data = status_data(store)

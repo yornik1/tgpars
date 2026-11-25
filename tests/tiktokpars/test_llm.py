@@ -354,7 +354,8 @@ def test_vibe_good_call_parses_and_logs(fake_vibe, monkeypatch):
     res = llm.run_claude(store, "triage", "ПРОМПТ " * 5000, system="SYS", video_id="v1")
     assert res.ok and res.data == {"ok": True} and not res.system_error
     assert (res.input_tokens, res.output_tokens, res.cache_read) == (5620, 47, 1280)
-    assert res.cost_usd == 0.0 and res.quota is None
+    assert res.cost_usd == 0.0
+    assert res.quota["seven_day"] == pytest.approx(5667 / 10_000_000)  # the month, not Claude
 
     [call] = _calls(dump)
     assert "MISTRAL_API_KEY" not in call["env"] and "ANTHROPIC_API_KEY" not in call["env"]
@@ -369,7 +370,8 @@ def test_vibe_good_call_parses_and_logs(fake_vibe, monkeypatch):
                                                          True, None)
     assert (row.input_tokens, row.output_tokens, row.cache_read, row.cost_usd) == (5620, 47,
                                                                                    1280, 0.0)
-    assert _rows(store, QuotaSnapshot) == []
+    [snap] = _rows(store, QuotaSnapshot)
+    assert snap.seven_day == pytest.approx(5667 / 10_000_000) and snap.five_hour > 0
 
 
 def test_vibe_agentic_retry_reformats_without_tools(fake_vibe, monkeypatch):
@@ -402,3 +404,16 @@ def test_vibe_timeout_kills_and_logs(fake_vibe, monkeypatch):
     res = llm.run_claude(store, "triage", "p", system="S", timeout=0.5)
     assert not res.ok and res.error == "timeout" and not res.system_error
     assert len(_rows(store, LLMCall)) == 1
+
+
+def test_vibe_refuses_when_month_budget_used(fake_vibe, monkeypatch):
+    from tiktokpars.distill import settings as cfg
+    store, dump = fake_vibe
+    monkeypatch.setenv("FAKE_VIBE_MODE", "good")
+    cfg.set_value(store.sessions, "vibe_tokens_month", 5000)
+    first = llm.run_claude(store, "triage", "p", system="S")  # 5667 tokens: over budget
+    assert first.ok
+    res = llm.run_claude(store, "triage", "p", system="S")
+    assert not res.ok and res.system_error and "monthly token budget" in res.error
+    assert "rate limit" in res.error  # notify.error_kind -> "rate": burn stops
+    assert len(_calls(dump)) == 1 and len(_rows(store, LLMCall)) == 1  # no call, no row

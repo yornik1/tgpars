@@ -990,6 +990,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         last = cfg.get_time(sessions, cfg.LAST_DISCOVER_AT)
         return {
             **worker_json(sessions), "quota": quota, "burn": burn_state,
+            "llm_backend": store.settings.llm_backend,
             "channels": channels, "running": running, "waiting": waiting, "errors": errors,
             "unprocessed": sum(c["unprocessed"] for c in channels),
             "last_discover_at": iso_utc(last),

@@ -626,13 +626,13 @@ async function loadOverview() {
 function renderHeader() {
   const ov = state.ov, q = ov.quota, alive = !!ov.worker_alive;
   $("#wdot").classList.toggle("alive", alive);
-  $("#wtext").textContent = (alive ? "работает" : "остановлено") + (q ? ` · окно ${pct(q.five_hour)} · неделя ${pct(q.seven_day)}` : "");
+  $("#wtext").textContent = (alive ? "работает" : "остановлено") + (q ? ` · окно ${pct(q.five_hour)} · ${ov.llm_backend === "vibe" ? "месяц" : "неделя"} ${pct(q.seven_day)}` : "");
   $("#n-queues").innerHTML = (ov.errors ? `<span class="e">${esc(ov.errors)} ошиб.</span> · ` : "") + (ov.waiting ? esc(ov.waiting) : "");
   const nCh = state.channels.length || ov.channels.length;
   $("#n-channels").textContent = nCh ? String(nCh) : "";
 }
 function renderStatus() {
-  const ov = state.ov, b = ov.burn || {}, q = ov.quota;
+  const ov = state.ov, b = ov.burn || {}, q = ov.quota, vibe = ov.llm_backend === "vibe";
   const chOf = (r) => ov.channels.find((c) => c.platform === r.platform && c.username === r.username);
   const all = ov.unprocessed ? ` <button class="btn small" id="queue-all" title="Поставить в очередь все уже найденные, но не разобранные видео каналов ленты">Разобрать все (${esc(ov.unprocessed)})</button>` : "";
   const errs = ov.errors ? ` · <button class="lnk" data-go="queues">ошибок: ${esc(ov.errors)}</button>` : "";
@@ -668,7 +668,7 @@ function renderStatus() {
     // The numbers come with each background claude call; when the worker has been idle they
     // can be hours old (your own Claude work fills the window meanwhile), so say how old.
     const stale = q && q.ts && (Date.now() - new Date(q.ts).getTime()) > 15 * 60 * 1000;
-    const quota = q ? `Подписка: окно ${esc(pct(q.five_hour))}${q.five_hour_resets_at ? ` (сброс ${esc(hm(q.five_hour_resets_at))})` : ""} · неделя ${esc(pct(q.seven_day))}`
+    const quota = q ? `${vibe ? "Бюджет Vibe" : "Подписка"}: окно ${esc(pct(q.five_hour))}${q.five_hour_resets_at ? ` (сброс ${esc(hm(q.five_hour_resets_at))})` : ""} · ${vibe ? "месяц" : "неделя"} ${esc(pct(q.seven_day))}`
       + (stale ? ` <span class="muted">· данные на ${esc(hm(q.ts))}, сейчас может быть больше</span>` : "")
       : "Подписка: данных о квоте ещё нет";
     line2 = `<span class="grow muted">${quota}</span><button class="btn small fire" data-burn="open" title="Пустить свободную часть 5-часового окна в дело">🔥 Потратить остаток</button>`;
@@ -1476,7 +1476,7 @@ const us = { days: 7 };
 function renderGauges() {
   const ov = state.ov;
   if (!ov) return;
-  const q = ov.quota, b = ov.burn || {};
+  const q = ov.quota, b = ov.burn || {}, vibe = ov.llm_backend === "vibe";
   const stale = q && q.ts && (Date.now() - new Date(q.ts).getTime()) > 15 * 60 * 1000;
   const g = (title, v, reset, note) => `<div class="panel gauge"><div class="small">${esc(title)}</div><div class="v">${esc(pct(v))}</div>
     <div class="gbar"><i style="width:${esc(Math.min(100, Math.round((v || 0) * 100)))}%"></i></div><div class="small">${reset ? "сброс " + esc(reset) : ""} ${note}</div></div>`;
@@ -1493,7 +1493,7 @@ function renderGauges() {
   }
   $("#gauges").innerHTML = q
     ? g("Окно 5 часов", q.five_hour, q.five_hour_resets_at ? hm(q.five_hour_resets_at) : "", stale ? `· данные на ${esc(hm(q.ts))}, сейчас может быть больше` : `· данные на ${esc(hm(q.ts))}`)
-      + g("Неделя", q.seven_day, q.seven_day_resets_at ? when(q.seven_day_resets_at) : "", "")
+      + g(vibe ? "Месяц (бюджет Vibe)" : "Неделя", q.seven_day, q.seven_day_resets_at ? when(q.seven_day_resets_at) : "", "")
       + `<div class="panel burnbox">${burnBox}</div>`
     : `<div class="panel gauge" style="grid-column:1/-1"><div class="small">Снимков квоты ещё нет — появятся после первого обращения к модели.</div></div>`;
 }
@@ -1547,6 +1547,9 @@ const SETTINGS = [
   ["auto_burn_from_hour", "Ночь с (час)", "по местному времени, 0–23", "1"],
   ["auto_burn_to_hour", "Ночь до (час)", "в этот час ночное «жечь» выключается, остаток окна — тебе", "1"],
   ["auto_burn_week_max", "Не включать ночью, если неделя заполнена на", "доля: 0.8 = 80%", "0.05"],
+  ["Mistral Vibe (если TT_LLM_BACKEND=vibe)"],
+  ["vibe_tokens_month", "Токенов Vibe в месяц", "вход + выход; при исчерпании вызовы стоят до 1-го числа; 0 = без лимита", "100000"],
+  ["vibe_burst", "Одно 5-часовое окно может потратить долей месяца", "1 = ровно поровну; 3 = в 3 раза больше среднего (для «🔥»)", "0.5"],
   ["Тонкие настройки", true],
   ["triage_min_chars", "Длинные тексты сначала быстро отбирать (Haiku): длиннее, символов", "0 = отбирать все", "100"],
   ["dedup_threshold", "Склеивать похожие карточки: сходство от", "0–1; выше = склеивать реже", "0.01"],

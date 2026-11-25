@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from ..db.models import LLMCall, QuotaSnapshot
+from . import vibe_quota
 
 log = logging.getLogger("tiktokpars.distill.llm")
 
@@ -464,6 +465,7 @@ def _record(store, stage: str, model: str, video_id: str | None, res: LLMResult)
             cost_usd=res.cost_usd, duration_ms=res.duration_ms,
             ok=res.ok, error=res.error,
         ))
+        session.commit()
         q = res.quota
         if q:
             session.add(QuotaSnapshot(
@@ -471,7 +473,10 @@ def _record(store, stage: str, model: str, video_id: str | None, res: LLMResult)
                 five_hour_resets_at=q.get("five_hour_resets_at"),
                 seven_day_resets_at=q.get("seven_day_resets_at"),
             ))
-        session.commit()
+            session.commit()
+    if model.startswith("vibe:"):
+        # Vibe has no quota event: the quota is computed from the ledger just written.
+        res.quota = vibe_quota.record(store.sessions)
 
 
 def _call_once(store, stage, model, video_id, invoke, prompt, timeout, expect_json):
@@ -517,6 +522,11 @@ def run_claude(
 
     if store.settings.llm_backend == "vibe":
         ledger_model, vibe_invoke = _vibe_invoker(store, model, system)
+        refused = vibe_quota.refusal(store.sessions)
+        if refused:
+            # No call, no ledger row: the lane pauses as on a Claude limit.
+            log.warning("llm %s/%s refused: %s", stage, ledger_model, refused)
+            return LLMResult(ok=False, error=refused, system_error=True)
 
         def main(p, t):
             return vibe_invoke(preset.tools, preset.max_turns, p, cwd, t)

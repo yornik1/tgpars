@@ -51,7 +51,7 @@ from ..db.models import (
 )
 from ..media import TooLongForWhisper
 from ..targets import Channel
-from . import burn, dedup, dig_sources, poc, queue
+from . import burn, dedup, dig_sources, poc, queue, vibe_quota
 from . import settings as cfg
 from .llm import STAGES, extract_json, run_claude
 from .notify import error_kind
@@ -876,6 +876,11 @@ def run_daemon(
         if recovered:
             log.info("recovered %d items left running by a killed run", recovered)
         pipe = pipe or Pipeline(store, on_event=on_event)
+        if store.settings.llm_backend == "vibe":
+            # Supersede the last Claude quota snapshot with the Vibe budget at once.
+            q = vibe_quota.record(store.sessions)
+            log.info("llm backend vibe: month %d/%d tokens, 5h window %d/%d",
+                     q["month_used"], q["month_budget"], q["window_used"], q["window_budget"])
 
         def _stop(signum, _frame) -> None:
             log.info("signal %s: stopping", signum)
