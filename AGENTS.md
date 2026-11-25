@@ -106,9 +106,17 @@ Test against a scratch DB, never the real one:
     about 10M tokens with burn and 2–4M without it. If the person names a monthly
     allowance in dollars, convert it at the current Vibe prices and say which
     figure you assumed.
-  - Switching the running daemon: set `TT_LLM_BACKEND=vibe` in `.env`, then restart
-    `com.tiktokpars.pipeline` (and `com.tiktokpars.web` for the 🧪/scout buttons). Say so
-    before you restart anything.
+  - **Current state (since 2026-11-25): the live pipeline runs on Vibe.** `.env` has
+    `TT_LLM_BACKEND=vibe`. **Rollback:** change that line to `TT_LLM_BACKEND=claude`, then
+    `launchctl kickstart -k gui/$(id -u)/com.tiktokpars.pipeline` and the same for
+    `com.tiktokpars.web` (the web process runs the 🔎/🧪/scout calls). Say before you
+    restart anything. Tests are pinned to `claude` by `tests/conftest.py`, so they never
+    call the real CLI whatever `.env` says.
+  - Measured on Vibe: a card (distill, `mistral-medium-3.5`) costs 8–13k tokens and
+    takes 13–35 s. A dig (`mistral-large-4` + web) costs about 90k tokens and takes
+    about 3 min, against about 26k on Claude. With the default budget one 5h window
+    fits about 2 digs. Tool stages get 2× `max_turns` plus an explicit step budget in
+    the prompt, because Vibe counts every tool call as a turn.
 - `claimcheck` maps roles to `provider:model` in `src/claimcheck/config.toml`. The providers
   are `claude_cli` and `openai_http` (any OpenAI-compatible endpoint, Mistral included;
   there is a commented example in the config). `openai_http` has no web tools, so the
