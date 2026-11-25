@@ -285,3 +285,120 @@ def test_agentic_stage_retry_only_reformats_without_tools(fake, monkeypatch):
     assert "--allowedTools" not in second["argv"] and "--max-turns" not in second["argv"]
     assert not second["stdin"].startswith("CARD")
     assert "Sure! The video is about trading" in second["stdin"]
+
+
+# --- vibe backend (TT_LLM_BACKEND=vibe) with the fake CLI ------------------------
+
+
+@pytest.fixture
+def fake_vibe(tmp_path, monkeypatch):
+    """A Store on the vibe backend whose vibe is fixtures/fake_vibe.py."""
+    dump = tmp_path / "calls"
+    dump.mkdir()
+    wrapper = tmp_path / "vibe"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FIXTURES / "fake_vibe.py"}" "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("FAKE_CLAUDE_DIR", str(dump))
+    monkeypatch.setenv("MISTRAL_API_KEY", "mk-must-not-leak")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-leak")
+    settings = Settings(
+        TT_DATABASE_URL=f"sqlite:///{tmp_path / 'db.sqlite'}", TT_DATA_DIR=str(tmp_path),
+        TT_LLM_BACKEND="vibe", TT_VIBE_BIN=str(wrapper),
+        TT_CLAUDE_BIN=str(tmp_path / "claude-must-not-run"),
+        TT_LLM_CWD=str(tmp_path / "llm-cwd"))
+    return service.Store(settings), dump
+
+
+def test_backend_defaults_to_claude(tmp_path):
+    s = Settings(TT_DATABASE_URL=f"sqlite:///{tmp_path / 'db.sqlite'}", TT_DATA_DIR=str(tmp_path))
+    assert s.llm_backend == "claude"
+    assert s.vibe_models == {"haiku": "deepseek-v4-1-flash-1017", "sonnet": "mistral-medium-3.5",
+                             "opus": "mistral-large-4"}
+
+
+def test_vibe_argv_text_and_tool_stages():
+    argv = llm.build_vibe_argv("m1", "/s.txt", "/out", timeout=120, vibe_bin="/bin/vibe")
+    assert argv[:2] == ["/bin/vibe", "-p"]
+    assert _flag(argv, "--output") == "json" and _flag(argv, "--model") == "m1"
+    assert _flag(argv, "--system-prompt-file") == "/s.txt" and _flag(argv, "--output-dir") == "/out"
+    assert _flag(argv, "--enabled-tools") == "none" and "--approval-policy" not in argv
+    assert _flag(argv, "--max-turns") == "3" and _flag(argv, "--time-limit") == "120"
+    assert "--trust" in argv
+
+    argv = llm.build_vibe_argv("m1", "/s", "/o", tools=("WebSearch", "WebFetch"), max_turns=12)
+    enabled = [argv[i + 1] for i, a in enumerate(argv) if a == "--enabled-tools"]
+    assert enabled == ["web_search", "web_fetch"]
+    assert _flag(argv, "--approval-policy") == "auto-approve"
+    assert _flag(argv, "--max-turns") == "12"
+    with pytest.raises(ValueError):
+        llm.build_vibe_argv("m", "/s", "/o", tools=("Bash",))
+
+
+def test_vibe_model_map():
+    m = {"haiku": "flash"}
+    assert llm.vibe_model("haiku", m) == "flash" and llm.vibe_model("mistral-large-4", m) == \
+        "mistral-large-4"
+
+
+def test_parse_vibe_output_takes_last_assistant_text():
+    journal = [{"type": "message", "role": "assistant", "content": [{"type": "text", "text": "a"}]},
+               {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "b"}]},
+               {"type": "message", "role": "assistant", "content": []}]
+    assert llm.parse_vibe_output(json.dumps(journal)) == "b"
+    assert llm.parse_vibe_output("not json") == ""
+
+
+def test_vibe_good_call_parses_and_logs(fake_vibe, monkeypatch):
+    store, dump = fake_vibe
+    monkeypatch.setenv("FAKE_VIBE_MODE", "good")
+    res = llm.run_claude(store, "triage", "ПРОМПТ " * 5000, system="SYS", video_id="v1")
+    assert res.ok and res.data == {"ok": True} and not res.system_error
+    assert (res.input_tokens, res.output_tokens, res.cache_read) == (5620, 47, 1280)
+    assert res.cost_usd == 0.0 and res.quota is None
+
+    [call] = _calls(dump)
+    assert "MISTRAL_API_KEY" not in call["env"] and "ANTHROPIC_API_KEY" not in call["env"]
+    assert call["stdin"] == "ПРОМПТ " * 5000 and not any("ПРОМПТ" in a for a in call["argv"])
+    assert call["system"] == "SYS"
+    assert _flag(call["argv"], "--model") == "deepseek-v4-1-flash-1017"
+    assert Path(call["cwd"]).resolve() == Path(store.settings.llm_cwd).resolve()
+    assert list(Path(store.settings.llm_cwd).iterdir()) == []  # temp files cleaned up
+
+    [row] = _rows(store, LLMCall)
+    assert (row.stage, row.model, row.ok, row.error) == ("triage", "vibe:deepseek-v4-1-flash-1017",
+                                                         True, None)
+    assert (row.input_tokens, row.output_tokens, row.cache_read, row.cost_usd) == (5620, 47,
+                                                                                   1280, 0.0)
+    assert _rows(store, QuotaSnapshot) == []
+
+
+def test_vibe_agentic_retry_reformats_without_tools(fake_vibe, monkeypatch):
+    store, dump = fake_vibe
+    monkeypatch.setenv("FAKE_VIBE_MODE", "bad_then_good")
+    res = llm.run_claude(store, "dig", "CARD", system="SYS")
+    assert res.ok and res.data == {"ok": True}
+    first, second = _calls(dump)
+    assert _flag(first["argv"], "--model") == "mistral-large-4"
+    assert "web_search" in first["argv"] and "web_fetch" in first["argv"]
+    assert _flag(second["argv"], "--enabled-tools") == "none"
+    assert "Вот мой ответ без JSON." in second["stdin"]
+    rows = _rows(store, LLMCall)
+    assert [(r.ok, r.error) for r in rows] == [(False, "invalid json"), (True, None)]
+
+
+def test_vibe_unknown_model_is_system_error(fake_vibe, monkeypatch):
+    store, _ = fake_vibe
+    monkeypatch.setenv("FAKE_VIBE_MODE", "badmodel")
+    res = llm.run_claude(store, "distill", "p", system="S", model="nope")
+    assert not res.ok and res.system_error and "Unknown model: nope" in res.error
+    [row] = _rows(store, LLMCall)
+    assert row.model == "vibe:nope" and not row.ok
+
+
+def test_vibe_timeout_kills_and_logs(fake_vibe, monkeypatch):
+    store, _ = fake_vibe
+    monkeypatch.setenv("FAKE_VIBE_MODE", "sleep")
+    monkeypatch.setattr(llm, "VIBE_BACKSTOP_S", 0)
+    res = llm.run_claude(store, "triage", "p", system="S", timeout=0.5)
+    assert not res.ok and res.error == "timeout" and not res.system_error
+    assert len(_rows(store, LLMCall)) == 1

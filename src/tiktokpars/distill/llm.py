@@ -1,4 +1,9 @@
-"""One ``claude -p`` call on the Claude subscription, with its cost in the ledger.
+"""One agent-CLI call per pipeline stage, with its cost in the ledger.
+
+Backend ``claude`` (default): ``claude -p`` on the Claude subscription.
+Backend ``vibe`` (``TT_LLM_BACKEND=vibe``): ``vibe -p --output json`` on the Mistral
+Vibe subscription; stage tiers (haiku/sonnet/opus) map to Vibe aliases through
+``TT_VIBE_MODELS``, tokens come from Vibe's ``export.json``, there is no quota event.
 
 The CLI runs lean (no settings, no MCP, no session file, a neutral cwd outside
 the repo) so a call carries ~600 tokens of overhead instead of ~31k. The prompt
@@ -18,7 +23,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -31,6 +38,8 @@ log = logging.getLogger("tiktokpars.distill.llm")
 
 JSON_RETRY_INSTRUCTION = "Ответь ТОЛЬКО валидным JSON-объектом без пояснений"
 _SCRUBBED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+# Vibe keeps its login in the Keychain; a key in the env would switch it to the API plan.
+_SCRUBBED_ENV_VIBE = ("MISTRAL_API_KEY",)
 
 
 @dataclass(frozen=True)
@@ -257,26 +266,26 @@ def _fill_from_result(res: LLMResult, event: dict[str, Any]) -> None:
 # --- running --------------------------------------------------------------------
 
 
-def _child_env() -> dict[str, str]:
+def _child_env(extra_scrub: tuple[str, ...] = ()) -> dict[str, str]:
     """The subscription login lives in the Keychain; an API key in the env would
     silently switch the CLI to pay-per-token billing."""
     env = dict(os.environ)
-    for key in _SCRUBBED_ENV:
+    for key in _SCRUBBED_ENV + extra_scrub:
         env.pop(key, None)
     return env
 
 
-def _invoke(argv: list[str], prompt: str, *, cwd: str, timeout: float) -> LLMResult:
-    """Run the CLI once and parse what it printed. Writes nothing."""
+def _run_cli(argv, prompt, *, cwd, timeout, env, label):
+    """(proc, stdout, stderr, elapsed_ms), or an LLMResult when it could not finish."""
     started = time.monotonic()
     try:
-        # No start_new_session: when launchd kills the daemon, its claude children go too.
+        # No start_new_session: when launchd kills the daemon, its CLI children go too.
         proc = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            cwd=cwd, env=_child_env(), text=True, encoding="utf-8", errors="replace",
+            cwd=cwd, env=env, text=True, encoding="utf-8", errors="replace",
         )
     except OSError as exc:
-        return LLMResult(ok=False, error=f"cannot start claude: {exc}", system_error=True)
+        return LLMResult(ok=False, error=f"cannot start {label}: {exc}", system_error=True)
     try:
         stdout, stderr = proc.communicate(input=prompt, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -287,7 +296,16 @@ def _invoke(argv: list[str], prompt: str, *, cwd: str, timeout: float) -> LLMRes
                 pipe.close()
         elapsed = int((time.monotonic() - started) * 1000)
         return LLMResult(ok=False, error="timeout", duration_ms=elapsed)
-    res = LLMResult(ok=False, duration_ms=int((time.monotonic() - started) * 1000))
+    return proc, stdout, stderr, int((time.monotonic() - started) * 1000)
+
+
+def _invoke(argv: list[str], prompt: str, *, cwd: str, timeout: float) -> LLMResult:
+    """Run the claude CLI once and parse what it printed. Writes nothing."""
+    run = _run_cli(argv, prompt, cwd=cwd, timeout=timeout, env=_child_env(), label="claude")
+    if isinstance(run, LLMResult):
+        return run
+    proc, stdout, stderr, elapsed = run
+    res = LLMResult(ok=False, duration_ms=elapsed)
     event, res.quota = parse_stream(stdout)
     if event is not None:
         _fill_from_result(res, event)
@@ -306,6 +324,135 @@ def _invoke(argv: list[str], prompt: str, *, cwd: str, timeout: float) -> LLMRes
             res.error += f" api_error_status={status}"
     res.system_error = rejected or classify_error(stderr, res.error, proc.returncode)
     return res
+
+
+# --- vibe backend ----------------------------------------------------------------
+
+# Claude tool names used in STAGES -> Vibe builtin tool names.
+VIBE_TOOLS = {"WebSearch": "web_search", "WebFetch": "web_fetch", "Read": "read_file",
+              "Write": "write_file", "Edit": "edit"}
+
+
+# Extra seconds past --time-limit before we kill vibe ourselves.
+VIBE_BACKSTOP_S = 30
+
+
+def vibe_model(model: str, mapping: dict[str, str]) -> str:
+    """The Vibe alias for a stage tier (haiku/sonnet/opus); other names pass through."""
+    return mapping.get(model, model)
+
+
+def build_vibe_argv(
+    model: str,
+    system_file: str,
+    output_dir: str,
+    *,
+    tools: tuple[str, ...] | list[str] = (),
+    max_turns: int | None = None,
+    timeout: float | None = None,
+    vibe_bin: str = "vibe",
+) -> list[str]:
+    """Headless ``vibe -p`` with JSON output; the prompt itself goes to stdin."""
+    if any(t.split("(")[0].strip() == "Bash" for t in tools):
+        raise ValueError("Bash is never allowed for pipeline calls")
+    unknown = [t for t in tools if t not in VIBE_TOOLS]
+    if unknown:
+        raise ValueError(f"no Vibe tool for {unknown}")
+    argv = [
+        vibe_bin, "-p",
+        "--output", "json",
+        "--model", model,
+        "--trust",
+        "--system-prompt-file", system_file,
+        "--output-dir", output_dir,
+    ]
+    if tools:
+        # In headless mode --enabled-tools disables every other tool (shell included).
+        for t in tools:
+            argv += ["--enabled-tools", VIBE_TOOLS[t]]
+        argv += ["--approval-policy", "auto-approve"]
+    else:
+        argv += ["--enabled-tools", "none"]
+    # A text stage needs one turn, but the model sometimes spends one reaching for a
+    # (disabled) tool and ends with outcome turn_limit; 3 leaves room for that.
+    argv += ["--max-turns", str(max_turns if max_turns is not None else 3)]
+    if timeout is not None:
+        argv += ["--time-limit", str(max(1, int(timeout)))]
+    return argv
+
+
+def parse_vibe_output(stdout: str) -> str:
+    """The text of the last assistant message in Vibe's ``--output json`` journal."""
+    try:
+        entries = json.loads(stdout)
+    except ValueError:
+        return ""
+    if not isinstance(entries, list):
+        return ""
+    text = ""
+    for e in entries:
+        if not isinstance(e, dict) or e.get("type") != "message" or e.get("role") != "assistant":
+            continue
+        parts = [c.get("text") or "" for c in e.get("content") or []
+                 if isinstance(c, dict) and c.get("type") == "text"]
+        if "".join(parts).strip():
+            text = "".join(parts)
+    return text
+
+
+def _invoke_vibe(argv: list[str], prompt: str, export_path: Path, *, cwd: str,
+                 timeout: float) -> LLMResult:
+    """Run the vibe CLI once; tokens and the outcome come from export.json."""
+    # Vibe stops itself at --time-limit and still writes export.json; this is the backstop.
+    run = _run_cli(argv, prompt, cwd=cwd, timeout=timeout + VIBE_BACKSTOP_S,
+                   env=_child_env(_SCRUBBED_ENV_VIBE), label="vibe")
+    if isinstance(run, LLMResult):
+        return run
+    proc, stdout, stderr, elapsed = run
+    res = LLMResult(ok=False, duration_ms=elapsed, text=parse_vibe_output(stdout))
+    export: dict[str, Any] = {}
+    try:
+        export = json.loads(export_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    usage = export.get("usage") or {}
+    res.input_tokens = int(usage.get("input_tokens") or 0)
+    res.output_tokens = int(usage.get("output_tokens") or 0)
+    res.cache_read = int(usage.get("cached_input_tokens") or 0)
+    res.cost_usd = float(export.get("cost_usd") or 0.0)
+    outcome = export.get("outcome")
+    if proc.returncode == 0 and outcome in (None, "finished") and res.text.strip():
+        res.ok = True
+        return res
+    err = (export.get("error") or {}).get("message") if isinstance(export.get("error"), dict) \
+        else export.get("error")
+    tail = (stderr or "").strip()[-500:]
+    detail = err or (f"outcome {outcome}" if outcome and outcome != "finished" else "") or tail \
+        or ("empty answer" if proc.returncode == 0 else "")
+    res.error = f"{detail} (exit {proc.returncode})" if detail else f"exit {proc.returncode}"
+    res.system_error = (outcome == "usage_error" or "unknown model" in res.error.lower()
+                        or classify_error(stderr, res.error, proc.returncode))
+    return res
+
+
+def _vibe_invoker(store, model: str, system: str):
+    """A function (tools, max_turns, prompt, cwd, timeout) -> LLMResult for Vibe."""
+    alias = vibe_model(model, store.settings.vibe_models)
+
+    def invoke(tools, max_turns, prompt, cwd, timeout):
+        tmp = Path(tempfile.mkdtemp(prefix="vibe-", dir=cwd))
+        try:
+            system_file = tmp / "system.txt"
+            system_file.write_text(system, encoding="utf-8")
+            argv = build_vibe_argv(alias, str(system_file), str(tmp / "out"), tools=tools,
+                                   max_turns=max_turns, timeout=timeout,
+                                   vibe_bin=store.settings.vibe_bin)
+            return _invoke_vibe(argv, prompt, tmp / "out" / "export.json", cwd=cwd,
+                                timeout=timeout)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    return f"vibe:{alias}", invoke
 
 
 def _record(store, stage: str, model: str, video_id: str | None, res: LLMResult) -> None:
@@ -327,8 +474,8 @@ def _record(store, stage: str, model: str, video_id: str | None, res: LLMResult)
         session.commit()
 
 
-def _call_once(store, stage, model, video_id, argv, prompt, cwd, timeout, expect_json):
-    res = _invoke(argv, prompt, cwd=cwd, timeout=timeout)
+def _call_once(store, stage, model, video_id, invoke, prompt, timeout, expect_json):
+    res = invoke(prompt, timeout)
     if res.ok and expect_json and res.data is None:
         res.data = extract_json(res.text)
         if res.data is None:
@@ -336,7 +483,7 @@ def _call_once(store, stage, model, video_id, argv, prompt, cwd, timeout, expect
             res.error = "invalid json"
     _record(store, stage, model, video_id, res)
     if not res.ok:
-        log.warning("claude %s/%s failed: %s", stage, model, res.error)
+        log.warning("llm %s/%s failed: %s", stage, model, res.error)
     return res
 
 
@@ -353,37 +500,57 @@ def run_claude(
     expect_json: bool = True,
     json_schema: dict[str, Any] | str | None = None,
 ) -> LLMResult:
-    """Call Claude for one pipeline stage and log the call(s).
+    """Call the configured agent CLI (``TT_LLM_BACKEND``: claude | vibe) for one
+    pipeline stage and log the call(s).
 
     With ``expect_json`` an answer without a JSON object gets ONE retry (same
     system prompt, the previous answer and a "JSON only" instruction appended);
     that retry is its own ``llm_calls`` row. Still no JSON -> ``error='invalid json'``.
+    Vibe has no ``--json-schema``: there the schema is ignored and the JSON is
+    extracted from the answer text.
     """
     preset = STAGES[stage]
     model = model or preset.model
-    argv = build_argv(
-        stage, model, system, tools=preset.tools, max_turns=preset.max_turns,
-        restricted=preset.restricted, json_schema=json_schema,
-        claude_bin=store.settings.claude_bin,
-    )
     cwd = cwd or store.settings.llm_cwd
     Path(cwd).mkdir(parents=True, exist_ok=True)
     timeout = timeout if timeout is not None else preset.timeout
 
-    res = _call_once(store, stage, model, video_id, argv, prompt, cwd, timeout, expect_json)
+    if store.settings.llm_backend == "vibe":
+        ledger_model, vibe_invoke = _vibe_invoker(store, model, system)
+
+        def main(p, t):
+            return vibe_invoke(preset.tools, preset.max_turns, p, cwd, t)
+
+        def reformat(p, t):
+            return vibe_invoke((), None, p, cwd, t)
+    else:
+        ledger_model = model
+        argv = build_argv(
+            stage, model, system, tools=preset.tools, max_turns=preset.max_turns,
+            restricted=preset.restricted, json_schema=json_schema,
+            claude_bin=store.settings.claude_bin,
+        )
+        retry_argv = build_argv(
+            stage, model, system, tools=(), json_schema=json_schema,
+            claude_bin=store.settings.claude_bin,
+        )
+
+        def main(p, t):
+            return _invoke(argv, p, cwd=cwd, timeout=t)
+
+        def reformat(p, t):
+            return _invoke(retry_argv, p, cwd=cwd, timeout=t)
+
+    res = _call_once(store, stage, ledger_model, video_id, main, prompt, timeout, expect_json)
     if res.error != "invalid json":
         return res
     if preset.tools:
         # An agentic stage (dig / poc) already did its work: only REFORMAT the answer,
         # without tools, instead of repeating the whole web search / build.
-        retry_argv = build_argv(
-            stage, model, system, tools=(), json_schema=json_schema,
-            claude_bin=store.settings.claude_bin,
-        )
         retry_prompt = f"Твой ответ:\n{res.text}\n---\n\n{JSON_RETRY_INSTRUCTION}"
-        return _call_once(store, stage, model, video_id, retry_argv, retry_prompt, cwd,
+        return _call_once(store, stage, ledger_model, video_id, reformat, retry_prompt,
                           min(timeout, 300), True)
     retry_prompt = (
         f"{prompt}\n\n---\nТвой предыдущий ответ:\n{res.text}\n---\n\n{JSON_RETRY_INSTRUCTION}"
     )
-    return _call_once(store, stage, model, video_id, argv, retry_prompt, cwd, timeout, True)
+    return _call_once(store, stage, ledger_model, video_id, main, retry_prompt, timeout, True)

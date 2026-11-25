@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -84,6 +85,19 @@ class Settings(BaseSettings):
     claude_bin: str = Field(
         default_factory=lambda: shutil.which("claude") or "claude", alias="TT_CLAUDE_BIN"
     )
+    # Which agent CLI the pipeline calls: "claude" (Claude subscription, default) or
+    # "vibe" (Mistral Vibe subscription; counts against the Vibe allowance).
+    llm_backend: Literal["claude", "vibe"] = Field("claude", alias="TT_LLM_BACKEND")
+    vibe_bin: str = Field(
+        default_factory=lambda: shutil.which("vibe") or str(Path.home() / ".local/bin/vibe"),
+        alias="TT_VIBE_BIN",
+    )
+    # Stage presets name Claude tiers; this maps each tier to a Vibe model alias.
+    # Anything not in the map is passed to Vibe unchanged.
+    vibe_models_raw: str = Field(
+        "haiku=deepseek-v4-1-flash-1017,sonnet=mistral-medium-3.5,opus=mistral-large-4",
+        alias="TT_VIBE_MODELS",
+    )
     # Neutral working directory for `claude -p`, outside the repo, so no project
     # CLAUDE.md / settings / git context leaks into the (paid) prompt.
     llm_cwd: str = Field(
@@ -136,6 +150,11 @@ class Settings(BaseSettings):
     @property
     def subtitle_langs(self) -> list[str]:
         return [lang.strip() for lang in self.subtitle_langs_raw.split(",") if lang.strip()]
+
+    @property
+    def vibe_models(self) -> dict[str, str]:
+        pairs = (item.split("=", 1) for item in self.vibe_models_raw.split(",") if "=" in item)
+        return {k.strip(): v.strip() for k, v in pairs if k.strip() and v.strip()}
 
     @property
     def backends(self) -> list[str]:

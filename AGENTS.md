@@ -70,9 +70,20 @@ Test against a scratch DB, never the real one:
 
 ## LLM calls
 
-- `tiktokpars` calls the Claude subscription through the `claude -p` CLI (`distill/llm.py`,
-  binary `TT_CLAUDE_BIN`). It strips `ANTHROPIC_API_KEY` on purpose and uses no API keys.
-  Every call is logged in `llm_calls`.
+- `tiktokpars` calls an agent CLI on a subscription, with no API keys (`distill/llm.py`,
+  `run_claude`). Every call is logged in `llm_calls`. `TT_LLM_BACKEND` picks the CLI:
+  - `claude` (the default): `claude -p` (`TT_CLAUDE_BIN`). It strips `ANTHROPIC_API_KEY`.
+    It also writes `QuotaSnapshot` rows (the 5h/7d windows), which burn mode relies on.
+  - `vibe`: `vibe -p --output json` (`TT_VIBE_BIN`) on the Mistral Vibe subscription,
+    so calls use up the Vibe allowance. Stage tiers map to Vibe aliases through
+    `TT_VIBE_MODELS` (default
+    `haiku=deepseek-v4-1-flash-1017,sonnet=mistral-medium-3.5,opus=mistral-large-4`).
+    The ledger model is `vibe:<alias>`. Tokens come from `export.json` and the cost is
+    $0. There is no quota snapshot, so burn mode keeps seeing old Claude quota data.
+    `MISTRAL_API_KEY` is stripped so Vibe keeps using its own login.
+  - Switching the running daemon: set `TT_LLM_BACKEND=vibe` in `.env`, then restart
+    `com.tiktokpars.pipeline` (and `com.tiktokpars.web` for the 🧪/scout buttons). Say so
+    before you restart anything.
 - `claimcheck` maps roles to `provider:model` in `src/claimcheck/config.toml`. The providers
   are `claude_cli` and `openai_http` (any OpenAI-compatible endpoint, Mistral included;
   there is a commented example in the config). `openai_http` has no web tools, so the
