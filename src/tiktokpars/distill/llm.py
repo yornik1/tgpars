@@ -158,9 +158,15 @@ _FENCE_RE = re.compile(r"```(?:json)?\s*\n?(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
 def _balanced_objects(text: str):
-    """Yield every top-level-balanced ``{...}`` substring, in order of its start."""
+    """Yield every top-level balanced ``{...}`` substring, in order of its start.
+
+    Objects nested inside one already yielded are skipped, and an unclosed ``{`` ends
+    the scan: when the whole card is broken JSON (an unescaped quote), one of its
+    inner objects (a tool's ``{"name", "url"}``) must not pass for the card. A live
+    distill on Vibe stored exactly that; None makes the caller ask again for JSON."""
+    resume = 0
     for start, ch in enumerate(text):
-        if ch != "{":
+        if start < resume or ch != "{":
             continue
         depth, in_str, escaped = 0, False, False
         for i in range(start, len(text)):
@@ -179,8 +185,11 @@ def _balanced_objects(text: str):
             elif c == "}":
                 depth -= 1
                 if depth == 0:
+                    resume = i + 1
                     yield text[start : i + 1]
                     break
+        else:
+            return  # unclosed: everything after it is nested in it
 
 
 def extract_json(text: str) -> dict[str, Any] | None:

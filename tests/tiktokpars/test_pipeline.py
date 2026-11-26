@@ -492,6 +492,18 @@ def test_item_error_is_retried_then_errors(env, monkeypatch):
     assert "invalid json" in item.error
 
 
+def test_distill_answer_without_headline_is_retried_not_stored(env, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pipeline")
+    store = env.store
+    _add_video(store, "nh", transcript="текст [[noheadline]]")
+    queue.enqueue(store.sessions, "nh", "distill")
+    pipeline.Pipeline(store, embedder=FakeEmbedder()).run_pass()
+    item = _items(store)[("nh", "distill")]
+    assert item.status == "queued" and item.attempts == 1 and "not a card" in item.error
+    with store.sessions() as session:
+        assert session.scalar(select(Analysis).where(Analysis.video_id == "nh")) is None
+
+
 def test_crash_loop_item_goes_to_error(env):
     store = env.store
     _add_video(store, "c1", transcript="текст")

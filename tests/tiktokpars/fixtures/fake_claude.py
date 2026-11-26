@@ -89,6 +89,8 @@ if MODE == "pipeline":
         card = {"useful": useful, "category": "ai_tools", "headline": headline,
                 "theses": ["тезис 1", "тезис 2", "тезис 3"], "actions": [], "tools": [],
                 "timecodes": [], "novelty": "новое", "score": score, "why_score": "тест"}
+        if "[[noheadline]]" in STDIN:  # a stray inner object instead of the card
+            card = {"name": "Stitch Skills", "url": ""}
         im = re.search(r"\[\[interest:([\d.]+)\]\]", STDIN)
         card["interest"] = float(im.group(1)) if im else 5
         dm = re.search(r"\[\[dig:([a-z_,]+)\]\]", STDIN)

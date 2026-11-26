@@ -492,6 +492,9 @@ def handle_distill(pipe: Pipeline, item: PipelineItem) -> None:
     if not res.ok:
         raise _llm_failed(res)
     data = res.data or {}
+    if not isinstance(data.get("headline"), str) or not data["headline"].strip():
+        # Not a card (a stray inner object, a wrong schema): retry, never store it.
+        raise RuntimeError(f"distill answer is not a card (keys: {sorted(data)[:8]})")
     useful = bool(data.get("useful"))
     score = _score(data.get("score"))
     headline = data.get("headline")

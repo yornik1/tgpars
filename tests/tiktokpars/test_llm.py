@@ -144,6 +144,9 @@ def test_structured_output_used_with_json_schema():
     ("{not json} then {\"ok\": true}", {"ok": True}),
     ("no json here", None),
     ("[1, 2]", None),
+    # broken card (unescaped quote): its inner tool object is not the answer
+    ('{"headline": "Скилл "Stitch"", "tools": [{"name": "Stitch Skills", "url": ""}]}', None),
+    ('{"headline": "обрезано", "tools": [{"name": "S", "url": ""}', None),
 ])
 def test_extract_json(text, expected):
     assert llm.extract_json(text) == expected
