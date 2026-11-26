@@ -342,6 +342,14 @@ VIBE_STEP_BUDGET = (
     "(или ответ уже ясен), прекрати поиск и сразу выдай итоговый ответ в нужном формате."
 )
 
+# Tool-less stages: even with --enabled-tools none Vibe offers its tool discovery
+# (search_tool_functions); the flash model went looking for a way to "read the Telegram
+# channel" instead of reading the posts already in the prompt and ran out of turns.
+VIBE_NO_TOOLS = (
+    "\n\nИнструментов у тебя нет, и искать их не нужно: все данные уже в сообщении. "
+    "Сразу дай ответ в нужном формате."
+)
+
 # Extra seconds past --time-limit before we kill vibe ourselves.
 VIBE_BACKSTOP_S = 30
 
@@ -466,6 +474,8 @@ def _vibe_invoker(store, model: str, system: str):
             steps = max_turns or VIBE_DEFAULT_STEPS
             max_turns = steps * VIBE_TURNS_FACTOR
             text = system + VIBE_STEP_BUDGET.format(steps=steps)
+        else:
+            text = system + VIBE_NO_TOOLS
         tmp = Path(tempfile.mkdtemp(prefix="vibe-", dir=cwd))
         try:
             system_file = tmp / "system.txt"

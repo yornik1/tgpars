@@ -361,7 +361,7 @@ def test_vibe_good_call_parses_and_logs(fake_vibe, monkeypatch):
     assert "MISTRAL_API_KEY" not in call["env"] and "ANTHROPIC_API_KEY" not in call["env"]
     assert call["env"]["VIBE_SESSION_LOGGING__ENABLED"] == "false"  # no journal spam
     assert call["stdin"] == "ПРОМПТ " * 5000 and not any("ПРОМПТ" in a for a in call["argv"])
-    assert call["system"] == "SYS"
+    assert call["system"] == "SYS" + llm.VIBE_NO_TOOLS  # no hunting for tools it lacks
     assert _flag(call["argv"], "--model") == "deepseek-v4-1-flash-1017"
     assert Path(call["cwd"]).resolve() == Path(store.settings.llm_cwd).resolve()
     assert list(Path(store.settings.llm_cwd).iterdir()) == []  # temp files cleaned up
@@ -385,7 +385,8 @@ def test_vibe_agentic_retry_reformats_without_tools(fake_vibe, monkeypatch):
     assert "web_search" in first["argv"] and "web_fetch" in first["argv"]
     assert _flag(first["argv"], "--max-turns") == str(llm.STAGES["dig"].max_turns * 2)
     assert first["system"].startswith("SYS") and "не больше 12 вызовов" in first["system"]
-    assert second["system"] == "SYS" and _flag(second["argv"], "--max-turns") == "3"
+    assert second["system"] == "SYS" + llm.VIBE_NO_TOOLS
+    assert _flag(second["argv"], "--max-turns") == "3"
     assert _flag(second["argv"], "--enabled-tools") == "none"
     assert "Вот мой ответ без JSON." in second["stdin"]
     rows = _rows(store, LLMCall)
