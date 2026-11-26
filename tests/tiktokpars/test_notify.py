@@ -43,6 +43,31 @@ def test_auth_error_goes_to_telegram_once_a_day(sent):
     assert len(box) == 1 and "/login" in box[0]
 
 
+def test_vibe_auth_error_names_vibe(sent):
+    n, box = sent
+    n.handle("system_error", lane="fast", error="401 Unauthorized", backend="vibe", now=NOW)
+    assert len(box) == 1 and "vibe не залогинен" in box[0] and "claude" not in box[0]
+
+
+def test_spent_vibe_month_goes_to_telegram_once_a_month(sent):
+    from tiktokpars.db.models import LLMCall
+    from tiktokpars.distill import vibe_quota
+    n, box = sent
+    window = "vibe 5-hour token window used: 300,000 of 208,333 (rate limit)"
+    n.handle("system_error", lane="opus", error=window, backend="vibe", now=NOW)
+    assert box == []  # the 5-hour window clears by itself
+    with n.sessions() as session:  # the real refusal text, not a copy of it
+        session.add(LLMCall(stage="dig", model="vibe:m", input_tokens=900, output_tokens=200,
+                            cache_create=0, cache_read=0, cost_usd=0, duration_ms=1, ok=True))
+        session.commit()
+    cfg.set_value(n.sessions, "vibe_tokens_month", 1000)
+    month = vibe_quota.refusal(n.sessions)
+    assert month and "monthly" in month
+    n.handle("system_error", lane="opus", error=month, backend="vibe", now=NOW)
+    n.handle("system_error", lane="fast", error=month, backend="vibe", now=NOW)
+    assert len(box) == 1 and "vibe_tokens_month" in box[0]
+
+
 def test_dig_of_fresh_video_is_short(sent):
     n, box = sent
     verdict = "Стоит посмотреть. " + "Очень длинное объяснение " * 40

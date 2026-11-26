@@ -729,7 +729,7 @@ class Pipeline:
             log.error("system error in %s (lane %s paused %ds): %s",
                       item.stage, lane, self.system_pause, exc)
             self.emit("system_error", stage=item.stage, lane=lane, video_id=item.video_id,
-                      error=str(exc))
+                      error=str(exc), backend=self.store.settings.llm_backend)
             if burn.is_active(sessions) and error_kind(str(exc)) == "rate":
                 burn.stop(sessions, "limit")
                 self.emit("burn_done", reason="limit")

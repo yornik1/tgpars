@@ -29,6 +29,9 @@ log = logging.getLogger("tiktokpars.notify")
 
 Send = Callable[[str], bool]
 
+# The start of vibe_quota.refusal()'s message when the month is used up.
+VIBE_MONTH_SPENT = "vibe monthly token budget used"
+
 DIG_TEXT_MAX = 280  # characters of the dig verdict in a Telegram message
 
 _ERROR_KINDS = (
@@ -92,10 +95,21 @@ class Notifications:
     def on_event(self, kind: str, **data: Any) -> bool:
         """Send the Telegram message for ``kind`` if it has one; True if sent now."""
         now = data.get("now") or datetime.now(UTC)
-        if kind == "system_error" and error_kind(str(data.get("error"))) == "auth":
+        error = str(data.get("error"))
+        if kind == "system_error" and error_kind(error) == "auth":
             day = now.astimezone().strftime("%Y%m%d")
-            return self._once(f"sys:auth:{day}",
-                              "🛑 Конвейер видео стоит: claude не залогинен. Запусти `claude` и сделай /login.")
+            if data.get("backend") == "vibe":
+                text = "🛑 Конвейер видео стоит: vibe не залогинен. Запусти `vibe` и войди в аккаунт."
+            else:
+                text = "🛑 Конвейер видео стоит: claude не залогинен. Запусти `claude` и сделай /login."
+            return self._once(f"sys:auth:{day}", text)
+        if kind == "system_error" and VIBE_MONTH_SPENT in error:
+            # The 5-hour window clears by itself; a spent month stops the feed for days.
+            month = now.astimezone(UTC).strftime("%Y%m")
+            return self._once(
+                f"sys:vibe_month:{month}",
+                "⏸ Месячный бюджет токенов Vibe исчерпан, конвейер видео ждёт следующего месяца. "
+                "Поднять: `.venv/bin/tiktokpars-pipeline settings vibe_tokens_month <токены>`.")
         if kind == "dig_ready":
             posted = as_utc(data.get("posted_at"))
             max_days = cfg.get(self.sessions, "notify_max_age_days")
