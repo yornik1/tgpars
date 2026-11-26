@@ -353,6 +353,14 @@ VIBE_NO_TOOLS = (
     "Сразу дай ответ в нужном формате."
 )
 
+# Vibe outcomes that are not this item's fault (vibe/app_server/run_export.py RunOutcome):
+# it could not start as asked (exit 1), the model API failed after Vibe's own retries
+# (exit 2: rate limit, no credit, outage), or the far end aborted the run (exit 4). They
+# put the item back without burning an attempt and pause the lane; counted as the
+# item's failure they would drop a video into `error` after three tries.
+VIBE_SYSTEM_OUTCOMES = frozenset({"usage_error", "config_error", "infrastructure_failure",
+                                  "aborted"})
+
 # Extra seconds past --time-limit before we kill vibe ourselves.
 VIBE_BACKSTOP_S = 30
 
@@ -459,7 +467,7 @@ def _invoke_vibe(argv: list[str], prompt: str, export_path: Path, *, cwd: str,
     detail = err or (f"outcome {outcome}" if outcome and outcome != "finished" else "") or tail \
         or ("empty answer" if proc.returncode == 0 else "")
     res.error = f"{detail} (exit {proc.returncode})" if detail else f"exit {proc.returncode}"
-    res.system_error = (outcome == "usage_error" or "unknown model" in res.error.lower()
+    res.system_error = (outcome in VIBE_SYSTEM_OUTCOMES or "unknown model" in res.error.lower()
                         or classify_error(stderr, res.error, proc.returncode))
     return res
 

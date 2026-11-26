@@ -8,6 +8,7 @@ Vibe 3.1.5 produces. FAKE_VIBE_MODE picks the behaviour:
   good           answer {"ok": true}
   bad_then_good  1st call prose, 2nd call {"ok": true} (counter in FAKE_CLAUDE_DIR)
   badmodel       "Error: Unknown model" on stderr, outcome usage_error, exit 1
+  infra          the model API failed after retries: outcome infrastructure_failure, exit 2
   sleep          never answers
 
 Each call dumps its argv, env, stdin, cwd and the system prompt file to
@@ -58,6 +59,12 @@ if MODE == "badmodel":
     export("usage_error", error={"message": msg, "code": None})
     print(f"Error: {msg}", file=sys.stderr)
     sys.exit(1)
+
+if MODE == "infra":
+    msg = "vibe -p: the Mistral API could not be reached. Try again in a moment."
+    export("infrastructure_failure", error={"message": msg, "code": None})
+    print(msg, file=sys.stderr)
+    sys.exit(2)
 
 answer = '{"ok": true}'
 if MODE == "bad_then_good" and n == 1:

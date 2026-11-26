@@ -394,6 +394,15 @@ def test_vibe_agentic_retry_reformats_without_tools(fake_vibe, monkeypatch):
     assert [(r.ok, r.error) for r in rows] == [(False, "invalid json"), (True, None)]
 
 
+def test_vibe_api_failure_is_system_error_so_the_video_is_kept(fake_vibe, monkeypatch):
+    """No credit / outage / 429 after Vibe's retries: requeue and pause, never burn attempts."""
+    store, _ = fake_vibe
+    monkeypatch.setenv("FAKE_VIBE_MODE", "infra")
+    res = llm.run_claude(store, "distill", "p", system="S")
+    assert not res.ok and res.system_error
+    assert "could not be reached" in res.error and "(exit 2)" in res.error
+
+
 def test_vibe_unknown_model_is_system_error(fake_vibe, monkeypatch):
     store, _ = fake_vibe
     monkeypatch.setenv("FAKE_VIBE_MODE", "badmodel")
