@@ -113,10 +113,19 @@ Test against a scratch DB, never the real one:
     restart anything. Tests are pinned to `claude` by `tests/conftest.py`, so they never
     call the real CLI whatever `.env` says.
   - Measured on Vibe: a card (distill, `mistral-medium-3.5`) costs 8–13k tokens and
-    takes 13–35 s. A dig (`mistral-large-4` + web) costs about 90k tokens and takes
-    about 3 min, against about 26k on Claude. With the default budget one 5h window
-    fits about 2 digs. Tool stages get 2× `max_turns` plus an explicit step budget in
-    the prompt, because Vibe counts every tool call as a turn.
+    takes 13–35 s. A dig (`mistral-large-4` + web) costs 90–170k tokens (70–80% of
+    it cached input, which the budget counts in full) and takes 1–7 min, against
+    about 26k on Claude. With the default budget one 5h window fits 1–2 digs; a call
+    that starts under budget may overshoot it. Tool stages get 2× `max_turns` plus an
+    explicit step budget in the prompt, because Vibe counts every tool call as a turn;
+    tool-less stages are told they have no tools (Vibe's tool discovery otherwise
+    eats their turns).
+  - Vibe 3.1.5 tool names (`VIBE_TOOLS`): the web is `connector_web_search_web_search`
+    and `connector_web_search_open_url`, not `web_search`/`web_fetch` (those match
+    nothing and the model runs blind). Files: `read_file`, `write_file`, `edit`.
+    Bash is offered but denied by the approval policy. After a Vibe upgrade, probe the
+    names again: `vibe -p ... --enabled-tools <name>` and look at the journal's
+    `effect` entries.
 - `claimcheck` maps roles to `provider:model` in `src/claimcheck/config.toml`. The providers
   are `claude_cli` and `openai_http` (any OpenAI-compatible endpoint, Mistral included;
   there is a commented example in the config). `openai_http` has no web tools, so the
