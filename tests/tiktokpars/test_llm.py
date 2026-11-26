@@ -327,7 +327,7 @@ def test_vibe_argv_text_and_tool_stages():
 
     argv = llm.build_vibe_argv("m1", "/s", "/o", tools=("WebSearch", "WebFetch"), max_turns=12)
     enabled = [argv[i + 1] for i, a in enumerate(argv) if a == "--enabled-tools"]
-    assert enabled == ["web_search", "web_fetch"]
+    assert enabled == ["connector_web_search_web_search", "connector_web_search_open_url"]
     assert _flag(argv, "--approval-policy") == "auto-approve"
     assert _flag(argv, "--max-turns") == "12"
     with pytest.raises(ValueError):
@@ -382,7 +382,8 @@ def test_vibe_agentic_retry_reformats_without_tools(fake_vibe, monkeypatch):
     assert res.ok and res.data == {"ok": True}
     first, second = _calls(dump)
     assert _flag(first["argv"], "--model") == "mistral-large-4"
-    assert "web_search" in first["argv"] and "web_fetch" in first["argv"]
+    assert "connector_web_search_web_search" in first["argv"]
+    assert "connector_web_search_open_url" in first["argv"]
     assert _flag(first["argv"], "--max-turns") == str(llm.STAGES["dig"].max_turns * 2)
     assert first["system"].startswith("SYS") and "не больше 12 вызовов" in first["system"]
     assert second["system"] == "SYS" + llm.VIBE_NO_TOOLS

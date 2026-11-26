@@ -330,7 +330,10 @@ def _invoke(argv: list[str], prompt: str, *, cwd: str, timeout: float) -> LLMRes
 # --- vibe backend ----------------------------------------------------------------
 
 # Claude tool names used in STAGES -> Vibe builtin tool names.
-VIBE_TOOLS = {"WebSearch": "web_search", "WebFetch": "web_fetch", "Read": "read_file",
+# Vibe 3.1.5 serves the web through its built-in connector: the plain names
+# "web_search"/"web_fetch" match no tool, and a dig then ran with no web at all.
+VIBE_TOOLS = {"WebSearch": "connector_web_search_web_search",
+              "WebFetch": "connector_web_search_open_url", "Read": "read_file",
               "Write": "write_file", "Edit": "edit"}
 
 
