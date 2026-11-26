@@ -49,6 +49,17 @@ def test_refuses_on_full_window_then_full_month(store):
     assert "monthly token budget" in vibe_quota.refusal(store.sessions, NOW + timedelta(hours=4))
 
 
+def test_full_window_resets_when_it_falls_under_budget(store):
+    _call(store, "vibe:m", 50_000, timedelta(hours=4))  # leaves in 1 h: still 260k left
+    _call(store, "vibe:m", 200_000, timedelta(hours=3))  # leaves in 2 h: under budget then
+    _call(store, "vibe:m", 60_000, timedelta(hours=1))
+    q = vibe_quota.snapshot(store.sessions, NOW)
+    assert q["five_hour"] > 1
+    assert q["five_hour_resets_at"] == NOW + timedelta(hours=2)
+    assert vibe_quota.refusal(store.sessions, NOW + timedelta(hours=1, minutes=30))
+    assert vibe_quota.refusal(store.sessions, NOW + timedelta(hours=2, minutes=1)) is None
+
+
 def test_zero_budget_means_no_limit(store):
     cfg.set_value(store.sessions, "vibe_tokens_month", 0)
     _call(store, "vibe:m", 10**9, timedelta(hours=1))

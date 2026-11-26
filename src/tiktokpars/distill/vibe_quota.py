@@ -11,7 +11,8 @@ It is written as an ordinary :class:`QuotaSnapshot`, so burn, night auto-burn, t
 web page and ``tiktokpars-pipeline status`` work unchanged:
 
   ``five_hour``  tokens of the last 5 hours / (month budget × 5 h / month length × burst),
-                 resets 5 h after the oldest call inside the window;
+                 resets 5 h after the oldest call inside the window; a full window
+                 "resets" when enough calls have left it to fall under the budget;
   ``seven_day``  carries the MONTH: tokens this month / month budget, resets at the
                  next month's start.
 
@@ -55,16 +56,32 @@ def snapshot(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
             select(func.coalesce(func.sum(_TOKENS), 0), func.min(LLMCall.ts))
             .where(_VIBE, LLMCall.ts >= since)).one()
     window_budget = budget * (WINDOW / (m_end - m_start)) * burst if budget else 0
+    resets = (as_utc(oldest) + WINDOW) if oldest else None
+    if window_budget and window_used >= window_budget:
+        resets = _frees_at(sessions, since, window_used, window_budget) or resets
     return {
         "five_hour": (window_used / window_budget) if window_budget else None,
         "seven_day": (month_used / budget) if budget else None,
-        "five_hour_resets_at": (as_utc(oldest) + WINDOW) if oldest else None,
+        "five_hour_resets_at": resets,
         "seven_day_resets_at": m_end,
         "month_used": int(month_used),
         "month_budget": int(budget),
         "window_used": int(window_used or 0),
         "window_budget": int(window_budget),
     }
+
+
+def _frees_at(sessions: Any, since: datetime, used: float, budget: float) -> datetime | None:
+    """When a full window drops back under its budget: calls leave it 5 h after they ran,
+    oldest first. "Oldest call + 5 h" alone can still leave the window over budget."""
+    with sessions() as session:
+        calls = session.execute(
+            select(LLMCall.ts, _TOKENS).where(_VIBE, LLMCall.ts >= since).order_by(LLMCall.ts)).all()
+    for ts, tokens in calls:
+        used -= tokens or 0
+        if used < budget:
+            return as_utc(ts) + WINDOW
+    return None
 
 
 def record(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
