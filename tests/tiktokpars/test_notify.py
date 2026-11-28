@@ -118,3 +118,52 @@ def test_make_event_handler_is_silent_without_token(tmp_path):
     store = Store(Settings(TT_DATABASE_URL=f"sqlite:///{tmp_path / 's.db'}",
                            TT_DATA_DIR=str(tmp_path), TG_BOT_TOKEN="", TG_ALERT_CHAT_ID=""))
     make_event_handler(store)("dig_ready", video_id="v")  # no exception, nothing sent
+
+
+def _press(n, video_id, kind="star"):
+    from tiktokpars.db.models import Feedback
+    with n.sessions() as session:
+        session.add(Feedback(video_id=video_id, kind=kind))
+        session.commit()
+
+
+def test_unpaid_subscription_is_billing_and_goes_to_telegram_once_a_day(sent):
+    n, box = sent
+    err = "402 Payment Required: your subscription has expired (exit 1)"
+    assert error_kind(err) == "billing"
+    n.handle("system_error", lane="opus", error=err, backend="vibe", now=NOW)
+    n.handle("system_error", lane="fast", error=err, backend="vibe", now=NOW)
+    assert len(box) == 1 and "Mistral Vibe" in box[0] and "не оплачена" in box[0]
+
+
+def test_old_video_dig_is_sent_when_the_person_pressed_for_it(sent):
+    n, box = sent
+    old = NOW - timedelta(days=30)
+    n.handle("dig_ready", video_id="old1", headline="H1", verdict="v", url="u", posted_at=old, now=NOW)
+    assert box == []  # nobody asked: stays on the site
+    _press(n, "old2")
+    n.handle("dig_ready", video_id="old2", headline="H2", verdict="v", url="u", posted_at=old, now=NOW)
+    assert len(box) == 1 and "H2" in box[0]
+
+
+def test_pressed_dig_or_poc_failure_is_sent(sent):
+    n, box = sent
+    n.handle("item_error", stage="poc", video_id="x", error="boom", now=NOW)
+    assert box == []  # not pressed
+    _press(n, "y", "poc")
+    n.handle("item_error", stage="poc", video_id="y", error="boom", now=NOW)
+    assert len(box) == 1 and "Прототип" in box[0] and "boom" in box[0]
+
+
+def test_undelivered_message_is_retried_then_unmarked(tmp_path, monkeypatch):
+    from tiktokpars.distill import notify
+    monkeypatch.setattr(notify, "SEND_WAITS", (0, 0))
+    engine = create_db_engine(f"sqlite:///{tmp_path / 't.db'}")
+    init_db(engine)
+    tries: list[str] = []
+    n = Notifications(make_session_factory(engine), lambda text: tries.append(text) and False)
+    n.handle("poc_ready", video_id="p", headline="H", path="/x", now=NOW)
+    assert len(tries) == 3  # first send + two retries
+    n.send = lambda text: tries.append(text) or True
+    n.handle("poc_ready", video_id="p", headline="H", path="/x", now=NOW)
+    assert len(tries) == 4  # not marked as sent, so the next event delivers it

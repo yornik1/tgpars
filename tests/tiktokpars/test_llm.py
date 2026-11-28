@@ -437,3 +437,22 @@ def test_vibe_refuses_when_month_budget_used(fake_vibe, monkeypatch):
     assert not res.ok and res.system_error and "monthly token budget" in res.error
     assert "rate limit" in res.error  # notify.error_kind -> "rate": burn stops
     assert len(_calls(dump)) == 1 and len(_rows(store, LLMCall)) == 1  # no call, no row
+
+
+def test_pressed_call_retries_limits_but_stops_on_billing(monkeypatch):
+    results = iter([
+        llm.LLMResult(ok=False, error="429 rate limit", system_error=True),
+        llm.LLMResult(ok=False, error="bad json"),
+        llm.LLMResult(ok=True, text="{}"),
+    ])
+    monkeypatch.setattr(llm, "run_claude", lambda *a, **k: next(results))
+    slept: list[float] = []
+    res = llm.run_claude_pressed(None, "scout", "p", system="s", sleep=slept.append)
+    assert res.ok and slept == [30, 60]
+
+    calls = []
+    monkeypatch.setattr(llm, "run_claude", lambda *a, **k: calls.append(1) or llm.LLMResult(
+        ok=False, error="402 Payment Required", system_error=True))
+    res = llm.run_claude_pressed(None, "scout", "p", system="s", sleep=slept.append)
+    assert not res.ok and len(calls) == 1  # no retry can pay the subscription
+    assert llm.classify_error("", "402 Payment Required", 1)

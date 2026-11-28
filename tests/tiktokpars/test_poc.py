@@ -72,11 +72,11 @@ def test_poc_button_builds_prototype(penv):
         assert [c.stage for c in session.scalars(select(LLMCall))] == ["poc"]
 
 
-def test_paused_prototypes_skip_queued_item_without_a_model_call(penv):
+def test_pause_skips_only_prototypes_nobody_pressed(penv):
     store = penv.store
     _add_video(store, "v123456")
     _card_and_dig(store, "v123456")
-    assert feed.apply_feedback(store.sessions, "v123456", "poc")["enqueued"] == ["poc"]
+    queue.enqueue(store.sessions, "v123456", "poc")  # queued by the system, not by 🧪
     cfg.set_value(store.sessions, "poc_enabled", 0)
     pipeline.run_once(store, stages=("poc",))
 
@@ -85,6 +85,16 @@ def test_paused_prototypes_skip_queued_item_without_a_model_call(penv):
     assert not poc.Factory(store.settings).db.exists()  # no prototype was claimed
     with store.sessions() as session:
         assert list(session.scalars(select(LLMCall))) == []
+
+
+def test_pressed_prototype_builds_even_when_paused(penv):
+    store = penv.store
+    _add_video(store, "v123456")
+    _card_and_dig(store, "v123456")
+    cfg.set_value(store.sessions, "poc_enabled", 0)
+    assert feed.apply_feedback(store.sessions, "v123456", "poc")["enqueued"] == ["poc"]
+    pipeline.run_once(store, stages=("poc",))
+    assert _items(store)[("v123456", "poc")].status == "done"
 
 
 def test_slug_collision_gets_suffix_not_skipped(penv):

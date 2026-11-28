@@ -54,7 +54,7 @@ from ..targets import Channel
 from . import burn, dedup, dig_sources, poc, queue, vibe_quota
 from . import settings as cfg
 from .llm import STAGES, extract_json, run_claude
-from .notify import error_kind
+from .notify import STOP_KINDS, error_kind
 from .profile import compact_profile
 from .prompts import (
     CATEGORIES,
@@ -80,6 +80,12 @@ ORDER = ("transcribe", "triage", "distill", "dig", "poc")
 
 MAX_WHISPER_SECONDS = 1200
 MAX_ATTEMPTS = 3
+# A video a person pressed a button on (⭐/🧪/👍 -> bypass_limit) gets more tries: a click
+# must end in a result, not in «ошибка» after one bad model answer.
+PRESSED_ATTEMPTS = 6
+# A broken login or an unpaid subscription stops the lane longer than a rate limit:
+# nothing will work until the person acts (Telegram and the page say so).
+STOP_PAUSE_S = 1800
 BACKLOG_PRIORITY = -10
 WHOLE_CHANNEL = 2000  # backlog_n meaning «весь канал» (the TikTok listing's own ceiling)
 RELIST_MAX = 10  # later listings only need the newest videos, not the whole backlog again
@@ -591,18 +597,15 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
             seen.add(r["url"].rstrip("/").lower())
     data["refs"] = merged
     data["dig_sources"] = evidence.as_json()
-    poc_on = bool(cfg.get(sessions, "poc_enabled"))
 
     def write(session: Session) -> None:
         _upsert_analysis(
             session, item.video_id, "dig", model=dig_model,
             json=json.dumps(data, ensure_ascii=False), headline=headline,
         )
-        if not poc_on:
-            pass  # prototypes paused (setting poc_enabled = 0)
-        elif _has_feedback(session, item.video_id, "poc"):
+        if _has_feedback(session, item.video_id, "poc"):
             # 🧪 pressed before the dig existed: build the prototype now. Prototypes
-            # are built only on this button; «🔥» no longer queues them by itself.
+            # are built only on this button (a press is never paused by poc_enabled).
             queue.enqueue_in(session, item.video_id, "poc", bypass_limit=True)
 
     if _complete(sessions, item, write):
@@ -615,7 +618,8 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
 def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
     """Opus writes a prototype into prototypes/NNN-slug/ (Read/Write/Edit only, no Bash)."""
     sessions = pipe.store.sessions
-    if not cfg.get(sessions, "poc_enabled"):
+    if not item.bypass_limit and not cfg.get(sessions, "poc_enabled"):
+        # The pause holds back queued-by-the-system prototypes only; 🧪 always builds.
         _complete(sessions, item, status="skipped", error="прототипы на паузе")
         return
     if pipe.over_daily_limit(item, "poc"):
@@ -727,7 +731,8 @@ class Pipeline:
     def process(self, item: PipelineItem) -> None:
         sessions = self.store.sessions
         handler = self.handlers.get(item.stage)
-        if item.attempts > MAX_ATTEMPTS:
+        max_attempts = PRESSED_ATTEMPTS if item.bypass_limit else MAX_ATTEMPTS
+        if item.attempts > max_attempts:
             # recover_running keeps attempts: this video killed the worker repeatedly.
             reason = "воркер падал на этом видео"
             queue.finish(sessions, item.id, "error", reason)
@@ -745,13 +750,15 @@ class Pipeline:
             self.emit("item_processed", stage=item.stage, video_id=item.video_id)
         except SystemFailure as exc:
             queue.fail(sessions, item.id, str(exc), system=True)
-            self.paused_until[lane] = _time.monotonic() + self.system_pause
+            stop = error_kind(str(exc)) in STOP_KINDS
+            pause = max(self.system_pause, STOP_PAUSE_S) if stop else self.system_pause
+            self.paused_until[lane] = _time.monotonic() + pause
             cfg.set_time(sessions, LANE_PAUSED_UNTIL + lane,
-                         datetime.now(UTC) + timedelta(seconds=self.system_pause))
+                         datetime.now(UTC) + timedelta(seconds=pause))
             cfg.put_raw(sessions, LANE_PAUSE_ERROR + lane, str(exc)[:300])
             self._pause_shown.add(lane)
             log.error("system error in %s (lane %s paused %ds): %s",
-                      item.stage, lane, self.system_pause, exc)
+                      item.stage, lane, pause, exc)
             self.emit("system_error", stage=item.stage, lane=lane, video_id=item.video_id,
                       error=str(exc), backend=self.store.settings.llm_backend)
             if burn.is_active(sessions) and error_kind(str(exc)) == "rate":
@@ -760,7 +767,7 @@ class Pipeline:
         except Exception as exc:  # noqa: BLE001 - an item's failure must not kill the lane
             error = f"{type(exc).__name__}: {exc}"
             log.warning("%s %s failed: %s", item.stage, item.video_id, error)
-            queue.fail(sessions, item.id, error, max_attempts=MAX_ATTEMPTS)
+            queue.fail(sessions, item.id, error, max_attempts=max_attempts)
             with sessions() as session:
                 status = session.scalar(
                     select(PipelineItem.status).where(PipelineItem.id == item.id))

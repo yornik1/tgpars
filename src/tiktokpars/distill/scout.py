@@ -46,7 +46,7 @@ from ..db.models import (
 )
 from ..media import TooLongForWhisper
 from ..targets import Channel, parse_channel
-from .llm import run_claude
+from .llm import run_claude_pressed
 from .profile import compact_profile
 from .prompts import CATEGORIES, DISTILL_SYSTEM, SCOUT_SYSTEM, distill_message, scout_message
 
@@ -133,7 +133,7 @@ def find(store: service.Store, *, topics: list[str] | None = None,
         topics = [t for t in (topics or []) if t.strip()] or default_topics(session)
         examples = [a.headline for a in _best_cards(session) if a.headline][:10]
         exclude = sorted(known_handles(session))
-    res = run_claude(
+    res = run_claude_pressed(
         store, "scout", scout_message(profile, topics, examples, exclude, limit),
         system=SCOUT_SYSTEM.replace("{limit}", str(limit)),
     )
@@ -290,7 +290,7 @@ def _card(store: service.Store, video_id: str) -> Analysis | None:
         info = {"platform": video.platform, "username": video.username, "title": video.title,
                 "description": video.description, "duration": video.duration, "url": video.url}
         profile = compact_profile(store.settings.data_dir, session)
-    res = run_claude(store, "scout_card", distill_message(info, text, profile),
+    res = run_claude_pressed(store, "scout_card", distill_message(info, text, profile),
                      system=DISTILL_SYSTEM, video_id=video_id)
     if not res.ok:
         raise RuntimeError(f"карточка {video_id}: {res.error}")

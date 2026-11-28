@@ -130,6 +130,18 @@ Test against a scratch DB, never the real one:
     Bash is offered but denied by the approval policy. After a Vibe upgrade, probe the
     names again: `vibe -p ... --enabled-tools <name>` and look at the journal's
     `effect` entries.
+- **A button press must end in a result** (the person's rule, 2026-11-28). ⭐/🧪/👍 put
+  items in the queue with `bypass_limit`: they skip daily limits, get `PRESSED_ATTEMPTS`
+  (6) tries instead of 3, and 🧪 builds even when `poc_enabled = 0` (that switch only holds
+  back prototypes the system would queue). Rate limits and network errors never fail an
+  item: it waits and retries. Only a broken login (`auth`) or an unpaid/expired
+  subscription (`billing`, `notify.error_kind`) stops a lane for 30 min, with one
+  Telegram message a day and a notice on the page. Calls the web runs directly
+  («Разведка») go through `llm.run_claude_pressed` (retries for ~18 min, stops on
+  auth/billing). Telegram also gets a pressed dig of any video age and a pressed
+  dig/prototype that finally failed; an undelivered message is retried and unmarked.
+- `dig_frames` (reading frames from the video) is skipped on Vibe: its `read_file` gives
+  the model JPEGs as text, which cost 910k tokens for nothing on 2026-11-28.
 - `claimcheck` maps roles to `provider:model` in `src/claimcheck/config.toml`. The providers
   are `claude_cli` and `openai_http` (any OpenAI-compatible endpoint, Mistral included;
   there is a commented example in the config). `openai_http` has no web tools, so the

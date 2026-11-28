@@ -145,6 +145,7 @@ h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: v
 .fstage .s { font-size: 12px; color: var(--muted); }
 .fstage .s b { color: var(--text); font-weight: 600; } .fstage .s .e { color: var(--bad); }
 .qtools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+#q-allbox { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; color: var(--text); }
 .qrow { display: grid; grid-template-columns: 22px 42px minmax(0, 1fr) auto auto; gap: 4px 12px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); }
 .qrow:first-child { border-top: 0; }
 .qrow.bad { background: #1f1414; }
@@ -320,6 +321,7 @@ dialog.wide { max-width: 980px; }
 <section id="tab-queues" hidden>
   <div class="funnel" id="funnel"></div>
   <div class="qtools">
+    <label class="chip" id="q-allbox" title="Отметить все видео в списке, которые ещё ждут, идут или с ошибкой"><input type="checkbox" id="q-all"> Выбрать все</label>
     <div class="chips" id="q-status"></div>
     <select id="q-channel"></select>
     <span class="sp"></span>
@@ -331,6 +333,7 @@ dialog.wide { max-width: 980px; }
     <b id="q-selcount"></b><span class="sp"></span>
     <button class="btn small" id="q-selall">Выбрать все показанные</button>
     <button class="btn small" id="q-selclear">Снять</button>
+    <button class="btn small" id="q-selretry">↻ Повторить ошибки</button>
     <button class="btn small danger" id="q-selremove">🗑 Убрать из очередей</button>
   </div>
   <div class="legend">
@@ -621,6 +624,9 @@ window.addEventListener("hashchange", route);
 // --- header + the two status lines over the feed ----------------------------------
 async function loadOverview() {
   try { state.ov = await api("/api/overview"); } catch { return; }
+  // The server was restarted (new code): load the new page instead of running the old one.
+  if (state.boot && state.ov.boot && state.ov.boot !== state.boot) return location.reload();
+  state.boot = state.ov.boot;
   renderHeader();
   renderStatus();
   renderOnboard();
@@ -1438,6 +1444,12 @@ function renderQueues() {
   renderQsel();
 }
 function renderQsel() {
+  const ids = qs.shownIds || [];
+  $("#q-all").checked = ids.length > 0 && ids.every((id) => qs.sel.has(id));
+  $("#q-all").disabled = !ids.length;
+  const errs = qs.data ? qs.data.items.filter((i) => i.status === "error" && qs.sel.has(i.video_id)).length : 0;
+  $("#q-selretry").hidden = !errs;
+  $("#q-selretry").textContent = `↻ Повторить ошибки (${errs})`;
   $("#q-selbar").hidden = !qs.sel.size;
   $("#q-selcount").textContent = `Выбрано видео: ${qs.sel.size}`;
   disarm($("#q-selremove"));
@@ -1448,6 +1460,21 @@ $("#q-channel").onchange = () => { qs.channel = $("#q-channel").value; renderQue
 $("#q-more").onclick = () => { qs.shown += 100; renderQueues(); };
 $("#q-selall").onclick = () => { (qs.shownIds || []).forEach((id) => qs.sel.add(id)); renderQueues(); };
 $("#q-selclear").onclick = () => { qs.sel.clear(); renderQueues(); };
+$("#q-all").onchange = () => {
+  const ids = qs.shownIds || [];
+  if ($("#q-all").checked) ids.forEach((id) => qs.sel.add(id)); else ids.forEach((id) => qs.sel.delete(id));
+  renderQueues();
+};
+$("#q-selretry").onclick = async () => {
+  const items = (qs.data?.items || []).filter((i) => i.status === "error" && qs.sel.has(i.video_id));
+  let ok = 0;
+  for (const i of items) {
+    try { await api(`/api/queues/${encodeURIComponent(i.id)}/retry`, { method: "POST" }); ok++; } catch (err) { fail(err); }
+  }
+  say(`Поставлено повторно: ${ok} — ${workerNote()}`);
+  qs.sel.clear();
+  loadQueues(); loadOverview();
+};
 $("#q-selremove").onclick = async () => {
   const ids = [...qs.sel];
   if (!ids.length || !arm($("#q-selremove"), `Точно убрать ${ids.length}?`)) return;

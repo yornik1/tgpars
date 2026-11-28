@@ -218,6 +218,9 @@ def quota_json(session: Session) -> dict[str, Any] | None:
     }
 
 
+BOOT_ID = uuid.uuid4().hex[:12]  # changes with every web restart
+
+
 def vibe_budget_json(sessions: Any) -> dict[str, int]:
     """Vibe tokens spent now (month, last 5 h) and our own budget for them (0 = none)."""
     q = vibe_quota.snapshot(sessions)
@@ -227,6 +230,9 @@ def vibe_budget_json(sessions: Any) -> dict[str, int]:
 def _lane_why(error: str) -> str:
     """Why a lane waits, named after the backend that refused (the text carries it)."""
     kind, vibe = error_kind(error), "vibe" in (error or "").lower()
+    if kind == "billing":
+        return ("подписка " + ("Mistral Vibe" if vibe else "Claude")
+                + " не работает (не оплачена или закончилась) — нажатое доделается, когда заработает")
     if kind == "rate":
         if error.startswith("vibe ") and "token" in error:
             return "свой бюджет токенов Vibe (настройка vibe_tokens_month)"
@@ -517,8 +523,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return jobs.submit("transcript", video_id_or_url, label, run)
 
     @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
-        return INDEX_HTML.read_text(encoding="utf-8")
+    def index() -> HTMLResponse:
+        # no-store + «boot» in /api/overview: an open tab reloads itself after a restart,
+        # so it never keeps running the old page against the new server.
+        return HTMLResponse(INDEX_HTML.read_text(encoding="utf-8"),
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/api/channels")
     def channels() -> list[dict[str, Any]]:
@@ -1007,7 +1016,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         errors = sum(row.get("error", 0) for row in counts.values())
         last = cfg.get_time(sessions, cfg.LAST_DISCOVER_AT)
         return {
-            **worker_json(sessions), "quota": quota, "burn": burn_state,
+            **worker_json(sessions), "quota": quota, "burn": burn_state, "boot": BOOT_ID,
             "llm_backend": store.settings.llm_backend,
             "vibe_budget": (vibe_budget_json(sessions)
                             if store.settings.llm_backend == "vibe" else None),

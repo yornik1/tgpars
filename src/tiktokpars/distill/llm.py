@@ -139,6 +139,10 @@ _SYSTEM_ERROR_PATTERNS = [
     r"ENOTFOUND", r"ECONNRESET", r"ETIMEDOUT", r"ECONNREFUSED", r"EAI_AGAIN", r"\bnetwork\b",
     # subscription / API rate limits
     r"\b429\b", r"rate.?limit", r"usage limit", r"hit your limit", r"overloaded",
+    r"quota", r"too many requests",
+    # subscription not paid / expired (notify.error_kind -> "billing": the lane stops)
+    r"\b402\b", r"payment required", r"billing", r"insufficient (credit|fund|balance)",
+    r"credit balance", r"subscription (has )?(expired|ended)", r"no active (subscription|plan)",
 ]
 _SYSTEM_ERROR_RE = re.compile("|".join(_SYSTEM_ERROR_PATTERNS), re.IGNORECASE)
 
@@ -619,3 +623,25 @@ def run_claude(
         f"{prompt}\n\n---\nТвой предыдущий ответ:\n{res.text}\n---\n\n{JSON_RETRY_INSTRUCTION}"
     )
     return _call_once(store, stage, ledger_model, video_id, main, retry_prompt, timeout, True)
+
+
+# Seconds between tries of a call a person started from the web (a button that does
+# not go through the queue, e.g. «Разведка»): about 18 min in all.
+PRESSED_WAITS = (30, 60, 120, 300, 600)
+
+
+def run_claude_pressed(store, stage: str, prompt: str, *, waits=PRESSED_WAITS,
+                       sleep=time.sleep, **kwargs: Any) -> LLMResult:
+    """:func:`run_claude` for a button press: rides out rate limits, network blips and
+    a bad answer by trying again; gives up at once when the login or the subscription
+    is broken (no retry fixes that, the error says what to do)."""
+    from .notify import STOP_KINDS, error_kind
+
+    res = run_claude(store, stage, prompt, **kwargs)
+    for wait in waits:
+        if res.ok or (res.system_error and error_kind(res.error or "") in STOP_KINDS):
+            return res
+        log.warning("%s failed (%s), trying again in %ss", stage, res.error, wait)
+        sleep(wait)
+        res = run_claude(store, stage, prompt, **kwargs)
+    return res

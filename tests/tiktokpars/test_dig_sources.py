@@ -270,3 +270,11 @@ def test_dig_without_find_stays_on_opus(env, monkeypatch):  # noqa: F811
     pipeline.run_once(store, stages=("dig",))
     with store.sessions() as session:
         assert [(c.stage, c.model) for c in session.scalars(select(LLMCall))] == [("dig", "opus")]
+
+
+def test_frames_are_skipped_on_vibe(env, monkeypatch):  # noqa: F811
+    env.store.settings.llm_backend = "vibe"
+    monkeypatch.setattr(service, "download", lambda *a, **k: pytest.fail("no download on Vibe"))
+    ev = dig_sources.Evidence()
+    dig_sources.from_frames(env.store, {"duration": 60}, {}, ev, video_id="v")
+    assert ev.tried == [] and "Vibe" in ev.notes[0]

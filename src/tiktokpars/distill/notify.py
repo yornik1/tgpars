@@ -1,8 +1,10 @@
 """Telegram messages from the pipeline: only results worth reading.
 
 Sent: a finished dig of a fresh video (headline, a short verdict, the link), a
-finished prototype, and one message a day if the ``claude`` login breaks --
-then nothing works until the person acts.
+finished prototype, a dig or prototype the person pressed a button for (any video
+age; also when it finally fails), and one message a day if the login breaks or the
+subscription stops working (unpaid, expired) -- then nothing works until the
+person acts.
 
 Not sent: lane pauses, daily limits, burn start/stop, quota levels. Their owners
 keep that state (pipeline, queue, burn) and the web page shows it live.
@@ -15,14 +17,15 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import insert
+from sqlalchemy import delete, insert, select
 from sqlalchemy.exc import IntegrityError
 
-from ..db.models import NotifyLog, as_utc
+from ..db.models import Feedback, NotifyLog, as_utc
 from . import settings as cfg
 
 log = logging.getLogger("tiktokpars.notify")
@@ -37,9 +40,19 @@ DIG_TEXT_MAX = 280  # characters of the dig verdict in a Telegram message
 _ERROR_KINDS = (
     ("auth", re.compile(r"log ?in|/login|401|auth", re.IGNORECASE)),
     ("flag", re.compile(r"unknown option|error: option|unknown flag|not found: claude|no such file", re.IGNORECASE)),
+    ("billing", re.compile(
+        r"\b402\b|payment required|billing|insufficient (credit|fund|balance|quota)|credit balance"
+        r"|subscription (has )?(expired|ended|is (not active|inactive|cancel+ed))"
+        r"|no active (subscription|plan)|plan (has )?expired|unpaid", re.IGNORECASE)),
     ("rate", re.compile(r"429|rate.?limit|usage limit|hit your limit|session limit|rejected|overloaded", re.IGNORECASE)),
     ("network", re.compile(r"ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|network", re.IGNORECASE)),
 )
+
+
+# Kinds that stop a lane until the person acts (no retry fixes them).
+STOP_KINDS = ("auth", "billing")
+# Waits between tries of one Telegram message (Telegram timeouts happen).
+SEND_WAITS = (2.0, 5.0)
 
 
 def error_kind(error: str) -> str:
@@ -84,13 +97,31 @@ class Notifications:
         return True
 
     def _once(self, key: str, text: str) -> bool:
-        """Send ``text`` unless ``key`` was already sent. Returns True if sent now."""
+        """Send ``text`` unless ``key`` was already sent, trying again on a failed send.
+        Returns True if sent now; an undelivered message is unmarked, so the next
+        event with the same key sends it again."""
         if self.send is None or not self._mark(key):
             return False
         ok = self.send(text)
+        for wait in SEND_WAITS:
+            if ok:
+                break
+            time.sleep(wait)
+            ok = self.send(text)
         if not ok:
             log.warning("notification %s was not delivered", key)
+            with self.sessions() as session:
+                session.execute(delete(NotifyLog).where(NotifyLog.key == key[:128]))
+                session.commit()
         return ok
+
+    def _pressed(self, video_id: str | None) -> bool:
+        """The person asked for this video's dig/prototype (⭐ or 🧪)."""
+        if not video_id:
+            return False
+        with self.sessions() as session:
+            return session.scalar(select(Feedback.id).where(
+                Feedback.video_id == video_id, Feedback.kind.in_(("star", "poc"))).limit(1)) is not None
 
     def on_event(self, kind: str, **data: Any) -> bool:
         """Send the Telegram message for ``kind`` if it has one; True if sent now."""
@@ -103,6 +134,13 @@ class Notifications:
             else:
                 text = "🛑 Конвейер видео стоит: claude не залогинен. Запусти `claude` и сделай /login."
             return self._once(f"sys:auth:{day}", text)
+        if kind == "system_error" and error_kind(error) == "billing":
+            day = now.astimezone().strftime("%Y%m%d")
+            who = "Mistral Vibe" if data.get("backend") == "vibe" else "Claude"
+            return self._once(f"sys:billing:{day}", (
+                f"🛑 Конвейер видео стоит: подписка {who} не работает (не оплачена или "
+                f"закончилась). Нажатое подождёт и доделается само, когда подписка "
+                f"заработает.\n\n{error[:300]}"))
         if kind == "system_error" and VIBE_MONTH_SPENT in error:
             # The 5-hour window clears by itself; a spent month stops the feed for days.
             month = now.astimezone(UTC).strftime("%Y%m")
@@ -113,8 +151,9 @@ class Notifications:
         if kind == "dig_ready":
             posted = as_utc(data.get("posted_at"))
             max_days = cfg.get(self.sessions, "notify_max_age_days")
-            if posted is not None and max_days and now - posted > timedelta(days=max_days):
-                return False  # an old video: its dig stays on the site only
+            if (posted is not None and max_days and now - posted > timedelta(days=max_days)
+                    and not self._pressed(data.get("video_id"))):
+                return False  # an old video nobody asked about: its dig stays on the site only
             parts = (f"🔎 {data.get('headline') or ''}".rstrip(),
                      short_text(data.get("verdict") or ""), data.get("url") or "")
             return self._once(f"dig:{data.get('video_id', '?')}", "\n\n".join(p for p in parts if p))
@@ -122,6 +161,12 @@ class Notifications:
             return self._once(f"poc:{data.get('video_id', '?')}", (
                 f"🧪 Прототип готов: {data.get('headline') or ''}\n"
                 f"cd {data.get('path', '')} && python3 server.py"))
+        if kind == "item_error" and data.get("stage") in ("dig", "poc") \
+                and self._pressed(data.get("video_id")):
+            what = "Проверка в вебе" if data["stage"] == "dig" else "Прототип"
+            return self._once(f"fail:{data['stage']}:{data.get('video_id', '?')}:{now:%Y%m%d%H}", (
+                f"⚠️ {what} не получился после всех повторов: {str(data.get('error'))[:300]}\n"
+                f"Повторить: «Очереди» → «Ошибки» → ↻."))
         return False
 
     def handle(self, kind: str, **data: Any) -> None:

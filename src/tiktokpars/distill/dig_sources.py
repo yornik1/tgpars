@@ -149,6 +149,11 @@ def _mmss(seconds: float) -> str:
 
 def from_frames(store: service.Store, video: dict[str, Any], plan: dict[str, Any], ev: Evidence,
                 *, video_id: str) -> None:
+    if store.settings.llm_backend == "vibe":
+        # Vibe's read_file hands a JPEG to the model as text: one dig's frames cost 910k
+        # tokens and 8.5 min (2026-11-28) and saw nothing. Frames only on Claude.
+        ev.notes.append("кадры пропущены: модель Vibe не видит картинок")
+        return
     if not shutil.which("ffmpeg"):
         ev.notes.append("нет ffmpeg для кадров")
         return
