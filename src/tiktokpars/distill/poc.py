@@ -35,6 +35,67 @@ class FactoryError(RuntimeError):
     pass
 
 
+REPO_HOSTS = ("github.com", "gitlab.com", "huggingface.co", "codeberg.org", "bitbucket.org",
+              "pypi.org", "npmjs.com", "www.npmjs.com", "gitee.com", "sourceforge.net")
+
+
+_GH_PAGES = re.compile(r"https?://(www\.)?github\.com/(topics|orgs|sponsors|marketplace|features|collections|"
+                       r"search|settings|apps|trending|explore|about|pricing)(/|$)", re.IGNORECASE)
+
+
+WEB_SAFETY = {"чисто": "clean", "осторожно": "warn", "опасно": "danger", "кода нет": "clean"}
+
+
+def _host(url: str) -> str:
+    m = re.match(r"https?://([^/]+)", url or "")
+    return m.group(1).lower() if m else ""
+
+
+def video_links(dig: dict | None, report: dict | None = None, limit: int = 4) -> list[dict[str, str]]:
+    """The repos and tools the video is about, for every place that shows the video: the
+    hand-set link (report.source_url) and the dig's «main» first, then repo links it found."""
+    dig, report = dig or {}, report or {}
+    found: list[dict[str, str]] = []
+    if report.get("source_url"):
+        found.append({"title": report.get("source_title") or "", "url": report["source_url"]})
+    main = dig.get("main") if isinstance(dig.get("main"), dict) else {}
+    if main.get("url") and not report.get("source_url"):
+        verified = (dig.get("main_check") or {}).get("verified")
+        found.append({"title": main.get("title") or "", "url": main["url"],
+                      "unverified": verified is False})
+    if not report.get("source_url"):  # a hand-set link means the dig picked the wrong repo
+        for r in list(dig.get("refs") or []) + list(dig.get("links") or []):
+            r = {"url": r, "title": ""} if isinstance(r, str) else (r if isinstance(r, dict) else {})
+            if _host(r.get("url", "")) in REPO_HOSTS and not _GH_PAGES.match(r.get("url", "")):
+                found.append({"title": r.get("title") or "", "url": r["url"]})
+    out, seen = [], set()
+    for r in found:
+        url = str(r["url"]).strip()
+        key = url.rstrip("/").lower()
+        gh = re.match(r"https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)", url, re.IGNORECASE)
+        if gh:  # an issue or a file of a repo is that repo: one entry per repo
+            key = f"github.com/{gh.group(1)}/{gh.group(2)}".lower()
+        if not url.startswith(("http://", "https://")) or key in seen:
+            continue
+        seen.add(key)
+        short = re.sub(r"^https?://(www\.)?", "", url).rstrip("/")
+        if _host(url) == "github.com":
+            short = "/".join(short.split("/")[1:3]) or short  # owner/repo
+        item = {"url": url, "title": str(r.get("title") or "")[:120], "short": short[:60]}
+        if r.get("unverified"):
+            item["unverified"] = True  # the page says «не сверено с видео»
+        checks = dig.get("repo_check") or {}
+        check = checks.get(url) or checks.get(url.rstrip("/"))
+        if check:
+            item["check"] = {"verdict": check.get("verdict"), "why": check.get("why") or []}
+        out.append(item)
+    word = dig.get("safety") if isinstance(dig.get("safety"), dict) else {}
+    if out and word.get("verdict"):
+        out[0]["web_safety"] = {"verdict": WEB_SAFETY.get(str(word["verdict"]).lower(), "unknown"),
+                                "word": str(word["verdict"]), "why": str(word.get("why") or "")[:600]}
+    return out[:limit]
+
+
 def slugify(headline: str | None, video_id: str) -> str:
     """Latin words of the headline (tool names usually are) + the video id tail."""
     words = re.findall(r"[a-z0-9]+", (headline or "").lower())

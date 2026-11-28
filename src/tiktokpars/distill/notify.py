@@ -77,6 +77,25 @@ def short_text(text: str, limit: int = DIG_TEXT_MAX) -> str:
     return cut[: cut.rfind(" ")].rstrip(",;:—-") + "…"
 
 
+SAFETY_LABEL = {"clean": "🛡 чисто", "warn": "⚠️ осторожно", "danger": "⛔ опасно", "unknown": "❔ не проверено"}
+
+
+def link_text(r: dict[str, Any]) -> str:
+    """A link from the video with its safety verdict next to it."""
+    check = r.get("check") or {}
+    label = SAFETY_LABEL.get(check.get("verdict") or "")
+    return f"{r['url']} — {label}" if label else r["url"]
+
+
+def code_text(check: dict[str, Any] | None) -> str:
+    if not check:
+        return ""
+    if check.get("verdict") == "clean":
+        return f"🛡 Код прототипа: опасного не нашли ({check.get('files', 0)} файлов)"
+    what = "; ".join(f["what"] for f in check.get("findings") or [])
+    return f"{'⛔' if check.get('verdict') == 'danger' else '⚠️'} Код прототипа: {what}"
+
+
 class Notifications:
     """Builds messages and sends each one once. ``send`` is e.g. ``Notifier.send``."""
 
@@ -149,7 +168,7 @@ class Notifications:
             return self._once(
                 f"sys:vibe_month:{month}",
                 "⏸ Месячный бюджет токенов Vibe исчерпан, конвейер видео ждёт следующего месяца. "
-                "Поднять: `.venv/bin/tiktokpars-pipeline settings vibe_tokens_month <токены>`.")
+                f"Поднять: {SITE_URL}/#settings → «Mistral Vibe».")
         if kind == "dig_ready":
             posted = as_utc(data.get("posted_at"))
             max_days = cfg.get(self.sessions, "notify_max_age_days")
@@ -159,7 +178,9 @@ class Notifications:
             # The result first (the verdict), then what it was about, then the video.
             verdict = short_text(data.get("verdict") or "")
             headline = data.get("headline") or ""
+            links = " · ".join(link_text(r) for r in data.get("links") or [])
             parts = (f"🔎 {verdict or headline}",
+                     f"🔗 Из видео: {links}" if links else "",
                      f"по видео: «{headline}»" if verdict and headline else "",
                      data.get("url") or "")
             return self._once(f"dig:{data.get('video_id', '?')}", "\n\n".join(p for p in parts if p))
@@ -173,6 +194,8 @@ class Notifications:
                      f"Вопрос: {report['question']}" if report.get("question") else "",
                      f"Ответ: {report['answer']}" if report.get("answer") else data.get("result") or "",
                      f"Открыть: {SITE_URL}/#protos/{data.get('slug', '')}",
+                     ("🔗 Из видео: " + " · ".join(link_text(r) for r in data["links"])) if data.get("links") else "",
+                     code_text(data.get("code_check")),
                      f"по видео: «{data['headline']}»" if data.get("headline") else "")
             return self._once(f"poc:{data.get('video_id', '?')}", "\n\n".join(p for p in parts if p))
         if kind == "item_error" and data.get("stage") in ("dig", "poc") \

@@ -64,7 +64,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-tiktokpars = ["web/*.html"]
+tiktokpars = ["web/*.html", "distill/assets/*.swift"]
 claimcheck = ["config.toml"]
 
 [tool.ruff]

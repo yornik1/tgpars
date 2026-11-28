@@ -28,7 +28,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db.models import Analysis, Video, iso_utc
-from ..distill.poc import readme_bits
+from ..distill.poc import readme_bits, video_links
+from ..distill.safety import scan_code
 
 log = logging.getLogger("tiktokpars.web.protos")
 
@@ -151,6 +152,32 @@ def _when(iso: str) -> str:
     return f"{dt.day} {months[dt.month - 1]}, {dt:%H:%M}"
 
 
+_CHIP = {"clean": ("#3ecf8e", "🛡 вредоносного не найдено"), "warn": ("#e0b341", "⚠️ осторожно"),
+         "danger": ("#ff6b5b", "⛔ опасно"), "unknown": ("#8d9097", "❔ не проверено")}
+
+
+def safety_chip(check: dict[str, Any] | None) -> str:
+    color, text = _CHIP.get((check or {}).get("verdict") or "unknown", _CHIP["unknown"])
+    title = _esc("; ".join((check or {}).get("why") or []) or "репозиторий ещё не проверяли")
+    return (f'<b title="{title}" style="color:{color};border:1px solid {color};border-radius:6px;'
+            f'padding:1px 7px;font-size:13px;white-space:nowrap">{text}</b>')
+
+
+def code_line(check: dict[str, Any] | None) -> str:
+    """«Is the prototype's own code safe?» — one bold coloured line, seen at once."""
+    if not check:
+        return ""
+    verdict = check.get("verdict")
+    if verdict == "clean":
+        color, text = "#3ecf8e", f"🛡 Код прототипа проверен: вредоносного не найдено ({check.get('files', 0)} файлов)"
+    else:
+        color = "#ff6b5b" if verdict == "danger" else "#e0b341"
+        what = "; ".join(f'{f["what"]}' + (f' ({f["file"]}:{f["line"]})' if f.get("file") else "")
+                         for f in check.get("findings") or [])
+        text = f"{'⛔' if verdict == 'danger' else '⚠️'} Код прототипа: {what}"
+    return f'<div style="margin-top:8px;font-size:15px;font-weight:700;color:{color}">{_esc(text)}</div>'
+
+
 def report_html(slug: str, report: dict[str, Any] | None) -> str:
     """The bar on top of a prototype's own page: the way back and the video it came from,
     then real or demo, the question and the answer."""
@@ -162,10 +189,20 @@ def report_html(slug: str, report: dict[str, Any] | None) -> str:
                  f'{_esc(report.get("headline") or "открыть видео")} ↗</a>')
     else:
         video = f'по видео: {_esc(report["headline"])}' if report.get("headline") else ""
-    src = str(report.get("source_url") or "")
-    if src.startswith(("http://", "https://")):  # the repo or tool the video is about
-        video += (f'{" · " if video else ""}из видео: <a href="{_esc(src)}" target="_blank" rel="noopener" '
-                  f'style="{link}">{_esc(report.get("source_title") or src)} ↗</a>')
+    links = report.get("links") or video_links(None, report)
+    repos = " · ".join(f'<a href="{_esc(r["url"])}" target="_blank" rel="noopener" style="{link}">'
+                       f'{_esc(r["short"])} ↗</a> ' + ('<b style="color:#e0b341">⚠ не сверено с видео</b> ' if r.get("unverified") else "")
+                       + safety_chip(r.get("check")) for r in links)
+    first_why = next(("; ".join(r["check"]["why"]) for r in links if (r.get("check") or {}).get("why")), "")
+    repo_line = (f'<div style="margin-top:8px;font-size:16px">🔗 Из видео: {repos}</div>'
+                 + (f'<div style="color:#aab;font-size:13px;margin-top:2px">{_esc(first_why)}</div>' if first_why else "")
+                 ) if repos else ""
+    ws = (links[0].get("web_safety") if links else None) or {}
+    if ws:
+        color = _CHIP.get(ws.get("verdict"), _CHIP["unknown"])[0]
+        repo_line += (f'<div style="font-size:13px;color:#aab;margin-top:4px"><b style="color:{color}">'
+                      f'🔎 проверка в вебе: {_esc(ws.get("word"))}</b> {_esc(ws.get("why"))}</div>')
+    repo_line = code_line(report.get("code_check")) + repo_line
     # location.origin + /api/...: an absolute URL, so the page's path fixer leaves it alone.
     def reveal(where: str, text: str) -> str:
         js = (f"fetch(location.origin+'/api/protos/{_esc(slug)}/reveal',{{method:'POST',"
@@ -179,7 +216,7 @@ def report_html(slug: str, report: dict[str, Any] | None) -> str:
     style = ("font:15px/1.45 -apple-system,system-ui,sans-serif;background:#16181c;color:#e8e8ea;"
              "border-bottom:1px solid #2c2e33;padding:12px 18px;position:relative;z-index:99999")
     if not report.get("answer"):
-        return f'<div data-site style="{style}">{nav}</div>'
+        return f'<div data-site style="{style}">{nav}{repo_line}</div>'
     icon, label = STATUS_LABEL.get(report.get("status"), STATUS_LABEL["demo"])
     if report.get("status") == "partial" and re.match(r"Ответа (пока )?нет", str(report.get("answer"))):
         icon, label = "▶", "Работает, ответа пока нет: нажмите кнопку ниже"
@@ -194,7 +231,7 @@ def report_html(slug: str, report: dict[str, Any] | None) -> str:
     return (f'<div data-site style="{style}">{nav}'
             f'<div style="margin-top:8px"><b style="color:{color}">{icon} {_esc(label)}</b>{stamp}</div>'
             f'<div style="margin-top:4px;color:#aab">Вопрос: {_esc(report.get("question"))}</div>'
-            f'<div style="margin-top:2px;font-size:17px"><b>{_esc(report.get("answer"))}</b></div>'
+            f'<div style="margin-top:2px;font-size:17px"><b>{_esc(report.get("answer"))}</b></div>{repo_line}'
             f'{fake}{use}</div>')
 
 
@@ -211,6 +248,7 @@ class ProtoServer:
         self.root = root
         self.sessions = sessions  # for the report shown on top of a prototype's page
         self._handlers: dict[str, tuple[int, type[BaseHTTPRequestHandler]]] = {}  # slug → (mtime, class)
+        self._scans: dict[str, tuple[int, dict[str, Any]]] = {}  # slug → (newest mtime, scan)
         self._lock = threading.Lock()
 
     def folders(self) -> dict[str, Path]:
@@ -231,6 +269,8 @@ class ProtoServer:
                 cards[data["slug"]] = (a, data)
         ids = [a.video_id for a, _ in cards.values()]
         videos = {v.video_id: v for v in session.scalars(select(Video).where(Video.video_id.in_(ids)))}
+        digs = {d.video_id: json.loads(d.json or "{}") for d in session.scalars(
+            select(Analysis).where(Analysis.kind == "dig", Analysis.video_id.in_(ids)))}
         out = []
         for slug, folder in self.folders().items():
             a, data = cards.get(slug, (None, {}))
@@ -250,11 +290,23 @@ class ProtoServer:
                 "video_id": a.video_id if a else None,
                 "headline": a.headline if a else None,
                 "video_url": video.url if video else None,
+                "links": video_links(digs.get(a.video_id) if a else None, data.get("report")),
+                "code_check": self.code_check(slug, folder),
                 "username": video.username if video else None,
                 "created_at": iso_utc(a.created_at) if a else None,
                 "folder": str(folder), "url": f"/p/{slug}/",
             })
         return sorted(out, key=lambda r: r["n"], reverse=True)
+
+    def code_check(self, slug: str, folder: Path) -> dict[str, Any]:
+        """``safety.scan_code`` of the prototype's files, redone only when a file changes."""
+        stamp = max((p.stat().st_mtime_ns for p in folder.rglob("*") if p.is_file()), default=0)
+        cached = self._scans.get(slug)
+        if cached and cached[0] == stamp:
+            return cached[1]
+        result = scan_code(folder)
+        self._scans[slug] = (stamp, result)
+        return result
 
     def _row(self, session: Session, slug: str) -> Analysis | None:
         for a in session.scalars(select(Analysis).where(Analysis.kind == "poc",
@@ -275,6 +327,12 @@ class ProtoServer:
             out = dict(json.loads(a.json or "{}").get("report") or {})
             out["headline"] = a.headline
             out["video_url"] = video.url if video else None
+            dig = session.scalar(select(Analysis).where(Analysis.video_id == a.video_id,
+                                                        Analysis.kind == "dig"))
+            out["links"] = video_links(json.loads(dig.json or "{}") if dig else None, out)
+            folder = self.folders().get(slug)
+            if folder is not None:
+                out["code_check"] = self.code_check(slug, folder)
             return out
 
     def set_hidden(self, slugs: list[str], hidden: bool) -> int:

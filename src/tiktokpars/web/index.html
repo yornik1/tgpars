@@ -218,6 +218,11 @@ dialog.wide { max-width: 980px; }
 .pr-url { font-size: 12px; margin-top: 2px; } .pr-url a { color: var(--muted); }
 .pr-result { margin: 2px 0 6px; line-height: 1.45; }
 .pr-from { color: var(--muted); font-size: 13px; }
+.repo-line { margin: 6px 0; font-size: 14px; } .repo-line a { font-weight: 600; }
+.safe { display: inline-block; font-size: 12px; font-weight: 700; border: 1px solid currentColor; border-radius: 6px; padding: 0 6px; white-space: nowrap; cursor: help; }
+.safe-ok { color: var(--good, #3ecf8e); } .safe-warn { color: var(--warn, #e0b341); } .safe-bad { color: #ff6b5b; } .safe-none { color: var(--muted); }
+.code-line { font-weight: 700; margin: 6px 0; }
+.web-safe { font-size: 13px; color: var(--muted); margin-top: 4px; line-height: 1.45; }
 .pr-st { font-size: 13px; font-weight: 600; margin-top: 4px; } .pr-st.ok { color: var(--good); }
 .pr-st.warn { color: var(--warn, #e0b341); } .pr-st.bad { color: var(--bad, #ff8a65); }
 .pr-q { color: var(--muted); margin-top: 6px; }
@@ -891,6 +896,58 @@ function stageWords(stage, s) {
   return `<span class="sbadge ${esc(s.status)}">${esc(text)}</span>`;
 }
 
+// The repos/tools the video is about (same rule as distill/poc.video_links): always shown, clickable.
+const REPO_HOSTS = ["github.com", "gitlab.com", "huggingface.co", "codeberg.org", "bitbucket.org", "pypi.org",
+  "npmjs.com", "www.npmjs.com", "gitee.com", "sourceforge.net"];
+const hostOf = (u) => (String(u || "").match(/^https?:\/\/([^/]+)/i) || [])[1]?.toLowerCase() || "";
+function videoLinks(dig, report) {
+  dig = dig || {}; report = report || {};
+  const found = [];
+  if (report.source_url) found.push({ url: report.source_url, title: report.source_title });
+  else {
+    if (dig.main?.url) found.push({ ...dig.main, unverified: dig.main_check?.verified === false });
+    for (const r of [...arr(dig.refs), ...arr(dig.links)]) {
+      const x = typeof r === "string" ? { url: r } : r || {};
+      if (REPO_HOSTS.includes(hostOf(x.url)) && !/^https?:\/\/(www\.)?github\.com\/(topics|orgs|sponsors|marketplace|features|collections|search|settings|apps|trending|explore|about|pricing)(\/|$)/i.test(x.url)) found.push(x);
+    }
+  }
+  const seen = new Set(), out = [];
+  for (const r of found) {
+    const url = String(r.url || "").trim();
+    const gh = url.match(/^https?:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)/i);
+    const key = gh ? `github.com/${gh[1]}/${gh[2]}`.toLowerCase() : url.replace(/\/+$/, "").toLowerCase();
+    if (!safeUrl(url) || seen.has(key)) continue;
+    seen.add(key);
+    let short = url.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/+$/, "");
+    if (hostOf(url) === "github.com") short = short.split("/").slice(1, 3).join("/") || short;
+    const rc = dig.repo_check || {};
+    out.push({ url, title: r.title || "", short: short.slice(0, 60), check: rc[url] || rc[url.replace(/\/+$/, "")], unverified: !!r.unverified });
+  }
+  const ws = dig.safety;
+  if (out.length && ws?.verdict) out[0].web_safety = { verdict: { "чисто": "clean", "осторожно": "warn", "опасно": "danger", "кода нет": "clean" }[String(ws.verdict).toLowerCase()] || "unknown", word: ws.verdict, why: ws.why || "" };
+  return out.slice(0, 4);
+}
+// Safety next to every link from the video, coloured so it is seen at once.
+const SAFE = { clean: ["safe-ok", "🛡 вредоносного не найдено"], warn: ["safe-warn", "⚠️ осторожно"],
+  danger: ["safe-bad", "⛔ опасно"], unknown: ["safe-none", "❔ не проверено"] };
+const safeChip = (ch) => { const [cls, t] = SAFE[ch?.verdict] || SAFE.unknown;
+  return `<span class="safe ${cls}" title="${esc(arr(ch?.why).join("; ") || "репозиторий ещё не проверяли")}">${t}</span>`; };
+const linksLine = (links, cls = "repo-line") => {
+  if (!links.length) return "";
+  const why = links.map((r) => arr(r.check?.why).join("; ")).find(Boolean);
+  return `<div class="${cls}">🔗 Из видео: ${links.map((r) => `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" title="${esc(r.title || r.url)}">${esc(r.short)} ↗</a> ${r.unverified ? '<span class="safe safe-warn" title="этого названия нет ни на экране, ни в заголовке, ни в речи видео">⚠ не сверено с видео</span> ' : ""}${safeChip(r.check)}`).join(" · ")}
+    ${why ? `<div class="small">${esc(why)}</div>` : ""}
+    ${links[0].web_safety ? `<div class="web-safe"><span class="safe ${(SAFE[links[0].web_safety.verdict] || SAFE.unknown)[0]}">🔎 проверка в вебе: ${esc(links[0].web_safety.word)}</span> ${esc(links[0].web_safety.why)}</div>` : ""}</div>`;
+};
+function codeLine(ch) {
+  if (!ch) return "";
+  if (ch.verdict === "clean") return `<div class="code-line safe-ok">🛡 Код прототипа проверен: вредоносного не найдено (${esc(ch.files)} файлов)</div>`;
+  const what = arr(ch.findings).map((f) => f.what + (f.file ? ` (${f.file}:${f.line})` : "")).join("; ");
+  return `<div class="code-line ${ch.verdict === "danger" ? "safe-bad" : "safe-warn"}">${ch.verdict === "danger" ? "⛔" : "⚠️"} Код прототипа: ${esc(what)}</div>`;
+}
+// Plain text with its http(s) addresses made clickable.
+const linkify = (t) => esc(t).replace(/https?:\/\/[^\s<>"'«»)]+[^\s<>"'«».,;:!?)]/g, (u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
+
 // Раскопка: what the cheap sources (author's Telegram, frames, GitHub) and the dig found.
 const REF_SRC = { tg: "пост автора в Telegram", frames: "с кадров видео", github: "GitHub", web: "веб" };
 function refsHtml(dig) {
@@ -915,7 +972,7 @@ function digHtml(dig) {
     ${refs}
     <div class="fmeta"><b>🔎 Проверка в вебе</b>${risk ? `<span class="risk ${esc(dig.scam_risk)}">риск обмана: ${esc(risk)}</span>` : ""}
       ${dig.poc_worth ? '<span class="sbadge done">стоит прототипа</span>' : ""}</div>
-    ${dig.verdict ? `<div class="verdict">${esc(dig.verdict)}</div>` : ""}
+    ${dig.verdict ? `<div class="verdict">${linkify(dig.verdict)}</div>` : ""}
     ${claims ? `<div class="fsec"><h4>Проверено</h4><ul>${claims}</ul></div>` : ""}
     ${links ? `<div class="fsec"><h4>Ссылки</h4><ul>${links}</ul></div>` : ""}
     ${dig.poc_worth && dig.poc_brief ? `<div class="small">Идея прототипа: ${esc(dig.poc_brief)}</div>` : ""}
@@ -977,7 +1034,8 @@ function cardHtml(c) {
       <h3 class="headline">${esc(headline)}</h3>
     </div>
     <div class="fbody">
-      ${why ? `<div class="why"><b>Зачем вам:</b> ${esc(why)}</div>` : ""}
+      ${why ? `<div class="why"><b>Зачем вам:</b> ${linkify(why)}</div>` : ""}
+      ${linksLine(videoLinks(c.dig, c.poc?.report))}
       ${firstAction ? `<div class="todo"><b>Сделать:</b> ${esc(firstAction)}</div>` : ""}
       ${results}
       ${stages ? `<div class="stline">${stages}</div>` : ""}
@@ -1786,9 +1844,10 @@ function protoHtml(r) {
       <div class="pr-url"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(location.origin + r.url)}</a></div>
       ${st ? `<div class="pr-st ${st[2]}">${st[0]} ${esc(st[1])}</div>` : ""}
       ${rep.question ? `<div class="pr-q">Вопрос: ${esc(rep.question)}</div>` : ""}
-      <div class="pr-result">${esc(rep.answer || r.result)}</div>
+      <div class="pr-result">${linkify(rep.answer || r.result)}</div>
       <div class="pr-from">${from}${from && r.created_at ? " · " : ""}${r.created_at ? esc(when(r.created_at)) : ""}</div>
-      ${safeUrl(rep.source_url) ? `<div class="pr-from">из видео: ${link(rep.source_url, rep.source_title || rep.source_url)}</div>` : ""}
+      ${codeLine(r.code_check)}
+      ${linksLine(arr(r.links), "repo-line pr")}
       <details><summary>Как делали и подробности</summary>
         ${how ? `<ul class="small" style="margin:4px 0;padding-left:18px">${how}</ul>` : ""}${det}
         ${r.readme ? `<details><summary>README целиком</summary><pre>${esc(r.readme)}</pre></details>` : ""}

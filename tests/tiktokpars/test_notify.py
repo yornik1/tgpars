@@ -65,7 +65,7 @@ def test_spent_vibe_month_goes_to_telegram_once_a_month(sent):
     assert month and "monthly" in month
     n.handle("system_error", lane="opus", error=month, backend="vibe", now=NOW)
     n.handle("system_error", lane="fast", error=month, backend="vibe", now=NOW)
-    assert len(box) == 1 and "vibe_tokens_month" in box[0]
+    assert len(box) == 1 and "#settings" in box[0] and ".venv" not in box[0]  # no commands in Telegram
 
 
 def test_dig_of_fresh_video_is_short(sent):

@@ -163,6 +163,15 @@ Test against a scratch DB, never the real one:
   (the preset is `opus` = `mistral-large-4` on Vibe, not Sonnet); web checks keep the
   `opus` lane. Restarting the daemon kills running items (they restart from the queue):
   wait for an idle moment when you can.
+- **Links from the video are always shown, with a safety verdict** (the person's rule,
+  2026-11-29). The dig's `main` link is checked against the video by `distill/main_link.py`:
+  the Mac's own OCR (`assets/ocr.swift`, compiled once with swiftc) reads the thumbnail and
+  frames, the name must match letter by letter after look-alike digits (G0DM0D3 = GODMOD3),
+  otherwise the repo is looked up on GitHub by the screen name. Mistral once took ClawGod for
+  G0DM0D3 because speech said «cloud god mode». An unmatched link shows «⚠ не сверено с
+  видео». `distill/safety.py`: `scan_code` (the prototype's own files, strings/comments
+  ignored) and `check_repo` (GitHub age/stars, install hooks, «curl | sh»; via `gh api`).
+  Feed card, prototype card, `/p/<slug>/` bar and Telegram show «🔗 Из видео» + verdicts.
 - `dig_frames` (reading frames from the video) is skipped on Vibe: its `read_file` gives
   the model JPEGs as text, which cost 910k tokens for nothing on 2026-11-28.
 - `claimcheck` maps roles to `provider:model` in `src/claimcheck/config.toml`. The providers

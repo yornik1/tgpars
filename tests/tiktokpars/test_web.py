@@ -592,9 +592,10 @@ def test_card_text_is_data_and_page_escapes_it(tmp_path, monkeypatch):
     assert card["headline"] == evil and card["card"]["tools"][0]["url"] == "javascript:alert(1)"
 
     html = INDEX_HTML.read_text(encoding="utf-8")
-    for used in ("esc(headline)", "esc(t)", "esc(dig.verdict)", "esc(c.username)", "esc(i.error)",
+    for used in ("esc(headline)", "esc(t)", "linkify(dig.verdict)", "esc(c.username)", "esc(i.error)",
                  "esc(d.novelty)", "esc(r.username)"):
         assert used in html, used
+    assert "const linkify = (t) => esc(t).replace(" in html  # escapes first, then adds links
     assert "safeUrl" in html and "/^https?:" in html  # links only http(s)
     # The feed / queues / usage renderers never interpolate a model or user field raw.
     feed_js = html[html.index("// --- feed pipeline"):html.index("// --- start")]

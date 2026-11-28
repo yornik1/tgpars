@@ -54,7 +54,7 @@ from ..db.models import (
 )
 from ..media import TooLongForWhisper
 from ..targets import Channel
-from . import burn, dedup, dig_sources, poc, queue, vibe_quota
+from . import burn, dedup, dig_sources, main_link, poc, queue, safety, vibe_quota
 from . import settings as cfg
 from .llm import STAGES, agent_cli_path, extract_json, run_claude
 from .notify import STOP_KINDS, error_kind
@@ -598,12 +598,24 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
         profile = compact_profile(pipe.store.settings.data_dir, session)
         card_data = json.loads(card.json or "{}")
         headline = card.headline
+        thumb, media, duration = video.thumb_path, video.media_path, video.duration
+        title_desc = (video.title or "", video.description or "")
+        transcript = ""
+        if video.transcript_path and Path(video.transcript_path).exists():
+            transcript = Path(video.transcript_path).read_text(encoding="utf-8", errors="replace")
+    # What is written on screen (thumbnail, frames), read by the Mac itself: names like
+    # «G0DM0D3» are often only there, and speech recognition mishears them.
+    screen = main_link.screen_text(thumb, media, Path(pipe.store.settings.llm_cwd), duration)
     # Cheap sources first (author's Telegram, frames, GitHub); a confirmed find lets a
     # cheaper model just check it instead of Opus searching the web from scratch.
     evidence = dig_sources.gather(pipe.store, item.video_id, card_data)
     dig_model = "sonnet" if evidence.confirmed else STAGES["dig"].model
+    found = evidence.as_text()
+    if screen:
+        found += ("\n\n## Текст с экрана видео (распознан на Mac, без модели; названия сверяй с ним "
+                  f"буква в букву)\n{screen[:3000]}")
     res = run_claude(
-        pipe.store, "dig", dig_message(info, card_data, profile, evidence.as_text()),
+        pipe.store, "dig", dig_message(info, card_data, profile, found.strip()),
         system=DIG_SYSTEM, video_id=item.video_id, model=dig_model,
     )
     if not res.ok:
@@ -618,6 +630,18 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
             seen.add(r["url"].rstrip("/").lower())
     data["refs"] = merged
     data["dig_sources"] = evidence.as_json()
+    data["screen_text"] = screen[:2000]
+    # The main link must be what the video shows: checked letter by letter, fixed from
+    # the screen when the model picked a look-alike (ClawGod for G0DM0D3, 2026-11-27).
+    try:
+        main_link.settle(data, screen, *title_desc, transcript)
+    except Exception as exc:  # noqa: BLE001 - offline GitHub must not lose the dig
+        log.warning("main link check %s failed: %s", item.video_id, exc)
+    # Is the code from the video safe? A quick look at each GitHub link (no cloning).
+    try:
+        data["repo_check"] = safety.check_links(poc.video_links(data))
+    except Exception as exc:  # noqa: BLE001 - a failed check must not lose the dig
+        log.warning("repo check %s failed: %s", item.video_id, exc)
 
     def write(session: Session) -> None:
         _upsert_analysis(
@@ -631,7 +655,7 @@ def handle_dig(pipe: Pipeline, item: PipelineItem) -> None:
 
     if _complete(sessions, item, write):
         pipe.emit("dig_ready", video_id=item.video_id, headline=headline,
-                  verdict=data.get("verdict"), url=info.get("url"),
+                  verdict=data.get("verdict"), url=info.get("url"), links=poc.video_links(data),
                   posted_at=posted_at, poc_worth=bool(data.get("poc_worth")))
 
 
@@ -685,7 +709,8 @@ def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
         pipe.emit("poc_ready", video_id=item.video_id, headline=headline, path=str(claim.folder),
                   slug=claim.slug, title=summary.get("title") or title,
                   result=summary.get("result") or what or summary.get("summary") or "",
-                  report=report)
+                  report=report, links=poc.video_links(dig, report),
+                  code_check=safety.scan_code(claim.folder))
 
 
 def recheck_poc(store: service.Store, video_id: str) -> dict[str, Any] | None:
