@@ -491,6 +491,11 @@ def _event_sender(store: Store) -> Any:
     return make_event_handler(store)
 
 
+class ProtoHideBody(BaseModel):
+    slugs: list[str]
+    hidden: bool = True
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     store = Store(settings)
@@ -527,6 +532,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def protos_list() -> dict[str, Any]:
         with store.sessions() as session:
             return {"items": protos.listing(session)}
+
+    @app.post("/api/protos/hide")
+    def protos_hide(body: ProtoHideBody) -> dict[str, Any]:
+        """«Скрыть» / «Вернуть» (one or many, e.g. «скрыть все демо»): the folders stay."""
+        return {"changed": protos.set_hidden(body.slugs, body.hidden)}
 
     @app.post("/api/protos/{slug}/recheck")
     def proto_recheck(slug: str) -> dict[str, Any]:

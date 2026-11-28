@@ -128,22 +128,36 @@ def _esc(text: Any) -> str:
             .replace('"', "&quot;"))
 
 
+_RUN_HINT = re.compile(r"server\.py|127\.0\.0\.1|localhost|порт|python3", re.IGNORECASE)
+
+
 def report_html(slug: str, report: dict[str, Any] | None) -> str:
-    """The verdict bar on top of a prototype's own page: question, answer, real or demo."""
-    back = f'<a href="/#protos/{_esc(slug)}" style="color:#8ab4ff">← все прототипы</a>'
+    """The bar on top of a prototype's own page: the way back and the video it came from,
+    then real or demo, the question and the answer."""
+    report = report or {}
+    link = "color:#8ab4ff;text-decoration:none"
+    url = str(report.get("video_url") or "")
+    if url.startswith(("http://", "https://")):
+        video = (f'по видео: <a href="{_esc(url)}" target="_blank" rel="noopener" style="{link}">'
+                 f'{_esc(report.get("headline") or "открыть видео")} ↗</a>')
+    else:
+        video = f'по видео: {_esc(report["headline"])}' if report.get("headline") else ""
+    nav = (f'<div style="display:flex;gap:16px;justify-content:space-between;flex-wrap:wrap;color:#aab">'
+           f'<span><a href="/#protos/{_esc(slug)}" style="{link}">← к прототипам</a> · '
+           f'<a href="/#feed" style="{link}">лента</a></span><span>{video}</span></div>')
     style = ("font:15px/1.45 -apple-system,system-ui,sans-serif;background:#16181c;color:#e8e8ea;"
-             "border-bottom:1px solid #2c2e33;padding:14px 18px;position:relative;z-index:99999")
-    if not report:
-        return f'<div style="{style}">{back}</div>'
+             "border-bottom:1px solid #2c2e33;padding:12px 18px;position:relative;z-index:99999")
+    if not report.get("answer"):
+        return f'<div style="{style}">{nav}</div>'
     icon, label = STATUS_LABEL.get(report.get("status"), STATUS_LABEL["demo"])
     color = {"real": "#3ecf8e", "partial": "#e0b341"}.get(report.get("status"), "#ff8a65")
     fake = (f'<div style="margin-top:6px;color:#aab">Что выдумано и как сделать настоящим: '
             f'{_esc(report.get("fake"))}</div>') if report.get("fake") else ""
-    use = f'<div style="margin-top:6px;color:#aab">Как пользоваться: {_esc(report.get("use"))}</div>' \
-        if report.get("use") else ""
-    return (f'<div style="{style}"><div style="display:flex;gap:12px;justify-content:space-between;'
-            f'flex-wrap:wrap"><b style="color:{color}">{icon} {_esc(label)}</b>{back}</div>'
-            f'<div style="margin-top:6px;color:#aab">Вопрос: {_esc(report.get("question"))}</div>'
+    use = (f'<div style="margin-top:6px;color:#aab">Как пользоваться: {_esc(report.get("use"))}</div>'
+           if report.get("use") and not _RUN_HINT.search(report["use"]) else "")
+    return (f'<div style="{style}">{nav}'
+            f'<div style="margin-top:8px"><b style="color:{color}">{icon} {_esc(label)}</b></div>'
+            f'<div style="margin-top:4px;color:#aab">Вопрос: {_esc(report.get("question"))}</div>'
             f'<div style="margin-top:2px;font-size:17px"><b>{_esc(report.get("answer"))}</b></div>'
             f'{fake}{use}</div>')
 
@@ -192,6 +206,7 @@ class ProtoServer:
                 "result": data.get("result") or what or data.get("summary") or "",
                 "try": data.get("try") or "",
                 "report": data.get("report") or None,
+                "hidden": bool(data.get("hidden")),
                 "check": {k: (data.get("check") or {}).get(k) for k in ("ok", "seconds")}
                 if data.get("check") else None,
                 "summary": data.get("summary") or "", "next": data.get("next") or "",
@@ -205,16 +220,41 @@ class ProtoServer:
             })
         return sorted(out, key=lambda r: r["n"], reverse=True)
 
+    def _row(self, session: Session, slug: str) -> Analysis | None:
+        for a in session.scalars(select(Analysis).where(Analysis.kind == "poc",
+                                                        Analysis.json.like(f'%"slug": "{slug}"%'))):
+            if json.loads(a.json or "{}").get("slug") == slug:
+                return a
+        return None
+
     def report(self, slug: str) -> dict[str, Any] | None:
+        """The report plus the video it came from (for the bar on top of the page)."""
         if self.sessions is None:
             return None
         with self.sessions() as session:
-            for a in session.scalars(select(Analysis).where(Analysis.kind == "poc",
-                                                            Analysis.json.like(f'%"slug": "{slug}"%'))):
+            a = self._row(session, slug)
+            if a is None:
+                return None
+            video = session.get(Video, a.video_id)
+            out = dict(json.loads(a.json or "{}").get("report") or {})
+            out["headline"] = a.headline
+            out["video_url"] = video.url if video else None
+            return out
+
+    def set_hidden(self, slugs: list[str], hidden: bool) -> int:
+        """«Скрыть» / «Вернуть»: a flag in the prototype's analysis; its folder stays."""
+        n = 0
+        with self.sessions() as session:
+            for slug in slugs:
+                a = self._row(session, slug)
+                if a is None:
+                    continue
                 data = json.loads(a.json or "{}")
-                if data.get("slug") == slug:
-                    return data.get("report")
-        return None
+                data["hidden"] = hidden
+                a.json = json.dumps(data, ensure_ascii=False)
+                n += 1
+            session.commit()
+        return n
 
     def handler(self, slug: str) -> type[BaseHTTPRequestHandler]:
         """The prototype's handler class, importing its server.py once."""

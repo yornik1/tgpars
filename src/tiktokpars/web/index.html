@@ -314,6 +314,8 @@ dialog.wide { max-width: 980px; }
 
 <!-- ===== ПРОТОТИПЫ ===== -->
 <section id="tab-protos" hidden>
+  <div class="qtools"><div class="chips" id="pr-filter"></div><span class="sp"></span>
+    <button class="btn small ghost" id="pr-hidedemo" hidden></button></div>
   <div id="pr-list"><div class="empty"><span class="spin"></span></div></div>
 </section>
 
@@ -1732,12 +1734,23 @@ async function loadScout() {
 loaders.scout = loadScout;
 
 // --- «Прототипы»: what it does first, the button, then where it came from, then details --
+const prs = { filter: "all", items: [] };
+const PR_FILTERS = [["all", "Все", (r) => !r.hidden], ["answer", "С ответом", (r) => !r.hidden && ["real", "partial"].includes(r.report?.status)],
+  ["demo", "Демо", (r) => !r.hidden && (!r.report || r.report.status === "demo")], ["hidden", "Скрытые", (r) => r.hidden]];
 async function loadProtos() {
-  let data;
-  try { data = await api("/api/protos"); } catch (err) { say("Прототипы: " + err.message, "error"); return; }
-  $("#n-protos").textContent = data.items.length ? String(data.items.length) : "";
-  $("#pr-list").innerHTML = data.items.length ? data.items.map(protoHtml).join("")
-    : '<div class="empty">Прототипов пока нет — нажмите 🧪 на карточке в ленте.</div>';
+  try { prs.items = (await api("/api/protos")).items; } catch (err) { say("Прототипы: " + err.message, "error"); return; }
+  renderProtos();
+}
+function renderProtos() {
+  const items = prs.items;
+  $("#n-protos").textContent = items.filter((r) => !r.hidden).length || "";
+  $("#pr-filter").innerHTML = PR_FILTERS.map(([k, l, f]) => `<button class="chip ${prs.filter === k ? "active" : ""}" data-prf="${k}">${esc(l)}<span class="n">${esc(items.filter(f).length)}</span></button>`).join("");
+  const demo = items.filter(PR_FILTERS[2][2]);
+  $("#pr-hidedemo").hidden = !demo.length || prs.filter === "hidden";
+  $("#pr-hidedemo").textContent = `Скрыть все демо (${demo.length})`;
+  const shown = items.filter(PR_FILTERS.find(([k]) => k === prs.filter)[2]);
+  $("#pr-list").innerHTML = shown.length ? shown.map(protoHtml).join("")
+    : `<div class="empty">${items.length ? "Здесь пусто." : "Прототипов пока нет — нажмите 🧪 на карточке в ленте."}</div>`;
   if (state.proto) {
     const el = document.getElementById("pr-" + state.proto);
     if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "center" }); }
@@ -1771,10 +1784,21 @@ function protoHtml(r) {
       <a class="btn ${rep.status === "demo" ? "" : "primary"}" href="${esc(r.url)}" target="_blank" rel="noopener">▶ Открыть</a>
       ${r.video_id ? `<button class="btn small" data-recheck="${esc(r.slug)}" title="Запустить проверку прототипа ещё раз и переписать отчёт (до ~10 минут)">↻ Проверить заново</button>` : ""}
       ${r.check ? `<span class="small muted">${r.check.ok ? "проверка прошла" : "проверка упала"} · ${esc(r.check.seconds)} с</span>` : ""}
+      <button class="btn small ghost" data-hide="${esc(r.slug)}" data-to="${r.hidden ? "0" : "1"}">${r.hidden ? "Вернуть" : "Скрыть"}</button>
     </div></div>`;
 }
 loaders.protos = loadProtos;
+async function hideProtos(slugs, hidden) {
+  try { await api("/api/protos/hide", { method: "POST", body: JSON.stringify({ slugs, hidden }) }); } catch (err) { return fail(err); }
+  prs.items.forEach((r) => { if (slugs.includes(r.slug)) r.hidden = hidden; });
+  renderProtos();
+  say(hidden ? `Скрыто: ${slugs.length} — вернуть можно в «Скрытые»` : "Возвращено");
+}
+$("#pr-filter").onclick = (e) => { const b = e.target.closest("[data-prf]"); if (b) { prs.filter = b.dataset.prf; renderProtos(); } };
+$("#pr-hidedemo").onclick = () => hideProtos(prs.items.filter(PR_FILTERS[2][2]).map((r) => r.slug), true);
 $("#pr-list").onclick = async (e) => {
+  const h = e.target.closest("[data-hide]");
+  if (h) return hideProtos([h.dataset.hide], h.dataset.to === "1");
   const b = e.target.closest("[data-recheck]");
   if (!b) return;
   b.disabled = true;

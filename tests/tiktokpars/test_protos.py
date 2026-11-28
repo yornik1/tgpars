@@ -99,3 +99,34 @@ def test_prototype_page_starts_with_its_report():
     bar = page[:page.index("<h1>")]
     assert "Демо: данные выдуманы" in bar and "Правда ли X?" in bar and "Ответа нет" in bar
     assert 'href="/#protos/s"' in bar
+
+
+def test_page_bar_links_back_to_the_video_and_the_list():
+    from tiktokpars.web.protos import report_html
+    bar = report_html("s", {"status": "real", "question": "Q?", "answer": "Да.",
+                            "headline": "Видео H", "video_url": "https://www.tiktok.com/@a/video/1",
+                            "use": "запустить server.py и открыть http://127.0.0.1:8000"})
+    assert 'href="https://www.tiktok.com/@a/video/1"' in bar and "Видео H" in bar
+    assert 'href="/#protos/s"' in bar and 'href="/#feed"' in bar
+    assert "server.py" not in bar  # run instructions are pointless on the site
+
+
+def test_hide_and_return_a_prototype(tmp_path):
+    from tiktokpars.db.models import Analysis
+    from tiktokpars.db.session import create_db_engine, init_db, make_session_factory
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
+    init_db(engine)
+    sessions = make_session_factory(engine)
+    root = tmp_path / "prototypes"
+    _proto(root, 1, "one", "first")
+    with sessions() as s:
+        s.add(Analysis(video_id="v1", kind="poc", json=json.dumps({"slug": "one", "path": str(root / "001-one")})))
+        s.commit()
+    ps = ProtoServer(root, sessions)
+    assert ps.set_hidden(["one", "nope"], True) == 1
+    with sessions() as s:
+        assert ps.listing(s)[0]["hidden"] is True
+    ps.set_hidden(["one"], False)
+    with sessions() as s:
+        assert ps.listing(s)[0]["hidden"] is False
+    assert (root / "001-one" / "server.py").exists()  # hiding never touches the folder
