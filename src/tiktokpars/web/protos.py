@@ -1,0 +1,255 @@
+"""«Прототипы»: the prototypes the pipeline built, listed and opened on the site itself.
+
+Each prototype is a folder ``prototypes/NNN-slug/`` with a stdlib ``server.py`` whose
+``BaseHTTPRequestHandler`` subclass serves its one screen and its ``/api/...``. No
+server is started for it: ``/p/<slug>/...`` on the site's own port runs that handler
+class in this process on an in-memory socket (the module is imported once, on the
+first visit). The prototype's pages use absolute paths (``fetch("/api/run")``), so its
+HTML gets a small script that puts ``/p/<slug>`` in front of them.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import logging
+import os
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db.models import Analysis, Video, iso_utc
+from ..distill.poc import readme_bits
+
+log = logging.getLogger("tiktokpars.web.protos")
+
+_FOLDER_RE = re.compile(r"^(\d{3})-([a-z0-9-]+)$")
+HANDLER_TIMEOUT_S = 120.0
+SITE_PORT = 8765  # the site's fixed port (AGENTS.md); prototypes answer on it
+_DROP_HEADERS = {"content-length", "connection", "server", "date", "transfer-encoding",
+                 "keep-alive"}
+
+
+class ProtoError(RuntimeError):
+    pass
+
+
+# --- serving a prototype's handler in-process -----------------------------------------
+
+
+class _Socket:
+    """Enough of a socket for StreamRequestHandler: one request in, the reply collected."""
+
+    def __init__(self, request: bytes) -> None:
+        self._in = io.BytesIO(request)
+        self.out = io.BytesIO()
+
+    def makefile(self, mode: str, *args: Any, **kwargs: Any) -> io.BytesIO:
+        return self._in if "r" in mode else self.out
+
+    def sendall(self, data: bytes) -> None:
+        self.out.write(data)
+
+    def settimeout(self, *_: Any) -> None:
+        pass
+
+    def setsockopt(self, *_: Any) -> None:
+        pass
+
+    def getsockname(self) -> tuple[str, int]:
+        return ("127.0.0.1", 0)
+
+    def close(self) -> None:
+        pass
+
+    def shutdown(self, *_: Any) -> None:
+        pass
+
+
+def path_script(prefix: str) -> str:
+    """Put ``prefix`` in front of the page's absolute same-site paths at run time."""
+    p = json.dumps(prefix)
+    return ("<script>(()=>{const P=" + p + ";const fix=(u)=>typeof u==='string'&&u.startsWith('/')"
+            "&&!u.startsWith('//')&&!u.startsWith(P+'/')&&u!==P?P+u:u;"
+            "const f=window.fetch;window.fetch=(u,o)=>f(u instanceof Request?u:fix(u),o);"
+            "const xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...r)"
+            "{return xo.call(this,m,fix(u),...r)};"
+            "if(window.EventSource){const E=window.EventSource;window.EventSource=function(u,o)"
+            "{return new E(fix(u),o)};}"
+            "const wo=window.open;window.open=(u,...r)=>wo.call(window,fix(u),...r);"
+            "const fixEl=(el)=>{for(const a of ['href','src','action']){const v=el.getAttribute&&"
+            "el.getAttribute(a);if(v&&fix(v)!==v)el.setAttribute(a,fix(v));}};"
+            "new MutationObserver((ms)=>ms.forEach((m)=>m.addedNodes.forEach((n)=>{if(n.nodeType===1)"
+            "{fixEl(n);n.querySelectorAll&&n.querySelectorAll('[href],[src],[action]').forEach(fixEl);}"
+            "}))).observe(document.documentElement,{childList:true,subtree:true});"
+            "document.addEventListener('DOMContentLoaded',()=>document.querySelectorAll("
+            "'[href],[src],[action]').forEach(fixEl));})();</script>")
+
+
+_ATTR_RE = re.compile(r"""(\s(?:href|src|action)=["'])/(?!/)""")
+
+
+def rewrite_html(html: str, prefix: str) -> str:
+    html = _ATTR_RE.sub(lambda m: m.group(1) + prefix + "/", html)
+    script = path_script(prefix)
+    m = re.search(r"<head[^>]*>", html, re.IGNORECASE)
+    return html[:m.end()] + script + html[m.end():] if m else script + html
+
+
+def parse_reply(raw: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
+    head, _, body = raw.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    try:
+        status = int(lines[0].split()[1])
+    except (IndexError, ValueError):
+        return 502, [("content-type", "text/plain; charset=utf-8")], b"bad reply from prototype"
+    headers = []
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        headers.append((name.strip(), value.strip()))
+    return status, headers, body
+
+
+class ProtoServer:
+    """Lists prototypes and answers ``/p/<slug>/...`` with their own handler classes."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._handlers: dict[str, type[BaseHTTPRequestHandler]] = {}
+        self._lock = threading.Lock()
+
+    def folders(self) -> dict[str, Path]:
+        out: dict[str, Path] = {}
+        if not self.root.is_dir():
+            return out
+        for p in sorted(self.root.iterdir()):
+            m = _FOLDER_RE.match(p.name)
+            if m and p.is_dir() and (p / "server.py").is_file():
+                out[m.group(2)] = p
+        return out
+
+    def listing(self, session: Session) -> list[dict[str, Any]]:
+        cards: dict[str, tuple[Analysis, dict[str, Any]]] = {}
+        for a in session.scalars(select(Analysis).where(Analysis.kind == "poc")):
+            data = json.loads(a.json or "{}")
+            if data.get("slug"):
+                cards[data["slug"]] = (a, data)
+        ids = [a.video_id for a, _ in cards.values()]
+        videos = {v.video_id: v for v in session.scalars(select(Video).where(Video.video_id.in_(ids)))}
+        out = []
+        for slug, folder in self.folders().items():
+            a, data = cards.get(slug, (None, {}))
+            video = videos.get(a.video_id) if a else None
+            title, what, readme = readme_bits(folder)
+            out.append({
+                "slug": slug, "n": int(folder.name[:3]),
+                "title": data.get("title") or title or (a.headline if a else slug),
+                "result": data.get("result") or what or data.get("summary") or "",
+                "try": data.get("try") or "",
+                "summary": data.get("summary") or "", "next": data.get("next") or "",
+                "readme": readme[:6000],
+                "video_id": a.video_id if a else None,
+                "headline": a.headline if a else None,
+                "video_url": video.url if video else None,
+                "username": video.username if video else None,
+                "created_at": iso_utc(a.created_at) if a else None,
+                "folder": str(folder), "url": f"/p/{slug}/",
+            })
+        return sorted(out, key=lambda r: r["n"], reverse=True)
+
+    def handler(self, slug: str) -> type[BaseHTTPRequestHandler]:
+        """The prototype's handler class, importing its server.py once."""
+        with self._lock:
+            if slug in self._handlers:
+                return self._handlers[slug]
+            folder = self.folders().get(slug)
+            if folder is None:
+                raise LookupError(f"прототипа {slug} нет")
+            module = self._import(slug, folder)
+            classes = [v for v in vars(module).values() if isinstance(v, type)
+                       and issubclass(v, BaseHTTPRequestHandler) and v.__module__ == module.__name__]
+            if not classes:
+                raise ProtoError("в server.py нет обработчика запросов")
+            self._handlers[slug] = classes[0]
+            return classes[0]
+
+    def _import(self, slug: str, folder: Path) -> ModuleType:
+        # Its own helper modules (``import agent``) load from its folder; plain names are
+        # taken out of sys.modules afterwards so the next prototype's ``agent`` is its own.
+        folder = folder.resolve()
+        before = set(sys.modules)
+        sys.path.insert(0, str(folder))
+        old_port = os.environ.get("PORT")
+        os.environ["PORT"] = str(SITE_PORT)  # no port scan at import; Host checks see ours
+        try:
+            spec = importlib.util.spec_from_file_location(f"proto_{slug.replace('-', '_')}",
+                                                          folder / "server.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception as exc:
+            raise ProtoError(f"server.py не загрузился: {type(exc).__name__}: {exc}") from exc
+        finally:
+            if old_port is None:
+                os.environ.pop("PORT", None)
+            else:
+                os.environ["PORT"] = old_port
+            sys.path.remove(str(folder))
+            for name in set(sys.modules) - before:
+                path = getattr(sys.modules[name], "__file__", None)
+                if path and Path(path).resolve().is_relative_to(folder):
+                    sys.modules.pop(name, None)
+        if hasattr(module, "PORT"):
+            module.PORT = SITE_PORT  # «Host: 127.0.0.1:<PORT>» checks (DNS-rebinding guards)
+        return module
+
+    def serve(self, slug: str, method: str, path: str, headers: dict[str, str],
+              body: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
+        """One HTTP request to the prototype; ``path`` is without the /p/<slug> prefix."""
+        handler = self.handler(slug)
+        keep = {k: v for k, v in headers.items() if k.lower() not in ("connection", "content-length",
+                                                                       "accept-encoding", "host")}
+        keep["Host"] = f"127.0.0.1:{SITE_PORT}"  # what its DNS-rebinding guard expects
+        lines = [f"{method} {path or '/'} HTTP/1.1", *(f"{k}: {v}" for k, v in keep.items()),
+                 f"Content-Length: {len(body)}", "Connection: close", "", ""]
+        sock = _Socket("\r\n".join(lines).encode("latin-1") + body)
+        server = SimpleNamespace(server_address=("127.0.0.1", SITE_PORT), server_name="127.0.0.1",
+                                 server_port=SITE_PORT)
+        error: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                handler(sock, ("127.0.0.1", 0), server)
+            except Exception as exc:  # noqa: BLE001 - shown on the page, not a crash
+                error.append(exc)
+
+        worker = threading.Thread(target=run, name=f"proto-{slug}", daemon=True)
+        worker.start()
+        worker.join(HANDLER_TIMEOUT_S)
+        if worker.is_alive():
+            return 504, [("content-type", "text/plain; charset=utf-8")], \
+                "прототип не ответил за 2 минуты".encode()
+        raw = sock.out.getvalue()
+        if not raw:
+            msg = f"прототип упал: {error[0]}" if error else "прототип ничего не ответил"
+            return 500, [("content-type", "text/plain; charset=utf-8")], msg.encode()
+        status, out_headers, out_body = parse_reply(raw)
+        out_headers = [(k, v) for k, v in out_headers if k.lower() not in _DROP_HEADERS]
+        ctype = next((v for k, v in out_headers if k.lower() == "content-type"), "")
+        if "text/html" in ctype:
+            charset = re.search(r"charset=([\w-]+)", ctype)
+            text = out_body.decode(charset.group(1) if charset else "utf-8", errors="replace")
+            out_body = rewrite_html(text, f"/p/{slug}").encode("utf-8")
+            out_headers = [(k, v) for k, v in out_headers if k.lower() != "content-type"]
+            out_headers.append(("content-type", "text/html; charset=utf-8"))
+        for i, (k, v) in enumerate(out_headers):  # a redirect inside the prototype stays inside
+            if k.lower() == "location" and v.startswith("/") and not v.startswith("//"):
+                out_headers[i] = (k, f"/p/{slug}{v}")
+        return status, out_headers, out_body

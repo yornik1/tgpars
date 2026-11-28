@@ -74,7 +74,8 @@ def test_dig_of_fresh_video_is_short(sent):
     assert n.on_event("dig_ready", video_id="v1", headline="H", verdict=verdict, url="https://t/v1",
                       posted_at=NOW - timedelta(days=1), now=NOW)
     assert not n.on_event("dig_ready", video_id="v1", headline="H", verdict="x", url="u", now=NOW)
-    assert box[0].startswith("🔎 H") and box[0].endswith("https://t/v1")
+    assert box[0].startswith("🔎 Стоит посмотреть.")  # the result first
+    assert "по видео: «H»" in box[0] and box[0].endswith("https://t/v1")
     assert len(box[0]) < 400
 
 
@@ -167,3 +168,14 @@ def test_undelivered_message_is_retried_then_unmarked(tmp_path, monkeypatch):
     n.send = lambda text: tries.append(text) or True
     n.handle("poc_ready", video_id="p", headline="H", path="/x", now=NOW)
     assert len(tries) == 4  # not marked as sent, so the next event delivers it
+
+
+def test_poc_message_links_the_site_and_has_no_shell_command(sent):
+    n, box = sent
+    n.handle("poc_ready", video_id="p1", headline="Видео про TTS", path="/x/046-tts-1",
+             slug="tts-1", title="Сравнение цен двух TTS", result="Загрузите голос и увидите цену.",
+             now=NOW)
+    text = box[0]
+    assert text.startswith("🧪 Готов прототип: Сравнение цен двух TTS")
+    assert "http://127.0.0.1:8765/#protos/tts-1" in text
+    assert "cd " not in text and "python3" not in text

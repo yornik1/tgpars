@@ -36,6 +36,8 @@ Send = Callable[[str], bool]
 VIBE_MONTH_SPENT = "vibe monthly token budget used"
 
 DIG_TEXT_MAX = 280  # characters of the dig verdict in a Telegram message
+# Links in messages go to the site (the Mac's own web UI), never a shell command.
+SITE_URL = "http://127.0.0.1:8765"
 
 _ERROR_KINDS = (
     ("auth", re.compile(r"log ?in|/login|401|auth", re.IGNORECASE)),
@@ -154,13 +156,20 @@ class Notifications:
             if (posted is not None and max_days and now - posted > timedelta(days=max_days)
                     and not self._pressed(data.get("video_id"))):
                 return False  # an old video nobody asked about: its dig stays on the site only
-            parts = (f"🔎 {data.get('headline') or ''}".rstrip(),
-                     short_text(data.get("verdict") or ""), data.get("url") or "")
+            # The result first (the verdict), then what it was about, then the video.
+            verdict = short_text(data.get("verdict") or "")
+            headline = data.get("headline") or ""
+            parts = (f"🔎 {verdict or headline}",
+                     f"по видео: «{headline}»" if verdict and headline else "",
+                     data.get("url") or "")
             return self._once(f"dig:{data.get('video_id', '?')}", "\n\n".join(p for p in parts if p))
         if kind == "poc_ready":
-            return self._once(f"poc:{data.get('video_id', '?')}", (
-                f"🧪 Прототип готов: {data.get('headline') or ''}\n"
-                f"cd {data.get('path', '')} && python3 server.py"))
+            # What it does first, then one link that opens it on the site, then the video.
+            title = data.get("title") or data.get("headline") or "прототип"
+            parts = (f"🧪 Готов прототип: {title}", data.get("result") or "",
+                     f"Открыть: {SITE_URL}/#protos/{data.get('slug', '')}",
+                     f"по видео: «{data['headline']}»" if data.get("headline") else "")
+            return self._once(f"poc:{data.get('video_id', '?')}", "\n\n".join(p for p in parts if p))
         if kind == "item_error" and data.get("stage") in ("dig", "poc") \
                 and self._pressed(data.get("video_id")):
             what = "Проверка в вебе" if data["stage"] == "dig" else "Прототип"

@@ -101,3 +101,33 @@ class Factory:
 
     def mark(self, slug: str, status: str) -> None:
         self._run("mark", "--slug", slug, "--status", status)
+
+
+def _first_paragraph(text: str) -> str:
+    """The first plain paragraph after the title (skipping headings and lists)."""
+    para: list[str] = []
+    for line in text.splitlines()[1:]:
+        s = line.strip()
+        if not s:
+            if para:
+                break
+            continue
+        if s.startswith(("#", "-", "*", "|", "```", ">")):
+            if para:
+                break
+            continue
+        para.append(s)
+    out = re.sub(r"\*\*|`", "", " ".join(para))
+    cut = re.search(r"(.{40,}?[.!?])(\s|$)", out)
+    return (cut.group(1) if cut else out)[:300]
+
+
+def readme_bits(folder: Path) -> tuple[str, str, str]:
+    """(title, one-line «what it does», the whole README) of a prototype."""
+    try:
+        text = (folder / "README.md").read_text(encoding="utf-8")
+    except OSError:
+        return "", "", ""
+    first = next((ln for ln in text.splitlines() if ln.strip()), "")
+    title = first.lstrip("#").strip() if first.lstrip().startswith("#") else ""
+    return title, _first_paragraph(text), text

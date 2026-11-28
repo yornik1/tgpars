@@ -645,7 +645,7 @@ def test_index_structure(tmp_path, monkeypatch):
 
     html = _client(tmp_path, monkeypatch).get("/").text
     nav = html[html.index('<nav class="tabs" id="tabs">'):html.index("</nav>")]
-    assert re.findall(r'data-tab="(\w+)"', nav) == ["feed", "channels", "scout", "queues", "stats",
+    assert re.findall(r'data-tab="(\w+)"', nav) == ["feed", "channels", "protos", "scout", "queues", "stats",
                                                     "settings"]
     for label in (">Лента<", ">Каналы<", ">Разведка<", ">Очереди<", ">Статистика<", "⚙ Настройки<"):
         assert label in nav, label

@@ -22,11 +22,18 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from .. import service
 from ..backends.ytdlp_backend import readable_error
@@ -60,6 +67,7 @@ from ..service import (
     transcribe,
 )
 from ..targets import Channel, parse_channel, parse_video
+from .protos import ProtoError, ProtoServer
 
 log = logging.getLogger("tiktokpars.web")
 INDEX_HTML = Path(__file__).with_name("index.html")
@@ -506,6 +514,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
         return await call_next(request)
     app.state.store, app.state.jobs = store, jobs
+    protos = ProtoServer(Path(settings.prototypes_dir))
+
+    # --- «Прототипы»: listed here, opened on this same port under /p/<slug>/ ----------
+
+    @app.get("/api/protos")
+    def protos_list() -> dict[str, Any]:
+        with store.sessions() as session:
+            return {"items": protos.listing(session)}
+
+    @app.get("/p/{slug}")
+    def proto_root(slug: str) -> RedirectResponse:
+        return RedirectResponse(f"/p/{slug}/")
+
+    @app.api_route("/p/{slug}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"])
+    async def proto_any(slug: str, path: str, request: Request) -> Response:
+        body = await request.body()
+        target = "/" + path + (f"?{request.url.query}" if request.url.query else "")
+        try:
+            status, headers, out = await run_in_threadpool(
+                protos.serve, slug, request.method, target, dict(request.headers), body)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ProtoError as exc:
+            return Response(str(exc), status_code=500, media_type="text/plain; charset=utf-8")
+        resp = Response(out, status_code=status)
+        for k, v in headers:
+            resp.headers.append(k, v)
+        return resp
 
     def get_video(video_id: str) -> Video:
         with store.sessions() as session:

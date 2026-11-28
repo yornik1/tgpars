@@ -145,6 +145,13 @@ Test against a scratch DB, never the real one:
   (`subscriber_only`, …); `fetch_account` drops them, and `videos.availability` (filled
   from old snapshots on startup, or set when a download says members-only) hides the
   rest via `db.models.open_video()` in lists, backlog, burn and «Разведка».
+- **Prototypes open on the site, never by a command** (the person's rule): tab «Прототипы»
+  (`#protos/<slug>`) lists them, result first; `/p/<slug>/` on port 8765 runs the
+  prototype's own `server.py` handler class in the web process (`web/protos.py`: imported
+  once, in-memory socket, `Host`/`PORT` set to the site's, absolute paths in its page
+  prefixed). No extra ports, no background servers. Telegram links to
+  `http://127.0.0.1:8765/#protos/<slug>`; never put `cd … && python3 server.py` anywhere.
+  The PoC prompt asks for `title`/`result`/`try` in plain words.
 - Prototypes run in their own lane `poc` with `LANE_WORKERS["poc"] = 3` parallel workers
   (the preset is `opus` = `mistral-large-4` on Vibe, not Sonnet); web checks keep the
   `opus` lane. Restarting the daemon kills running items (they restart from the queue):

@@ -672,7 +672,10 @@ def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
 
     if _complete(sessions, item, write):
         factory.mark(claim.slug, "built" if files else "parked")
-        pipe.emit("poc_ready", video_id=item.video_id, headline=headline, path=str(claim.folder))
+        title, what, _ = poc.readme_bits(claim.folder)
+        pipe.emit("poc_ready", video_id=item.video_id, headline=headline, path=str(claim.folder),
+                  slug=claim.slug, title=summary.get("title") or title,
+                  result=summary.get("result") or what or summary.get("summary") or "")
 
 
 # --- the runner ---------------------------------------------------------------------
