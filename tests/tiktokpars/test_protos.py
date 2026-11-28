@@ -150,3 +150,16 @@ def test_reveal_opens_folder_or_terminal(tmp_path, monkeypatch):
     assert calls == [["open", str(d)], ["open", "-a", "/Applications/iTerm.app", str(d)]]
     assert client.post("/api/protos/one/reveal", json={"where": "rm -rf"}).status_code == 422
     assert client.post("/api/protos/nope/reveal", json={"where": "folder"}).status_code == 404
+
+
+def test_edited_server_py_is_picked_up_without_a_restart(tmp_path):
+    import os
+    root = tmp_path / "prototypes"
+    d = _proto(root, 1, "one", "first")
+    server = ProtoServer(root, None)
+    assert b'"hi": "first"' in server.serve("one", "GET", "/api/hello", {}, b"")[2]
+    # a rebuild rewrites the handler; the next request must run the new code
+    (d / "server.py").write_text(SERVER.replace("helper.NAME", "'rebuilt'"))
+    st = (d / "server.py").stat()
+    os.utime(d / "server.py", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    assert b'"hi": "rebuilt"' in server.serve("one", "GET", "/api/hello", {}, b"")[2]

@@ -181,7 +181,7 @@ class ProtoServer:
     def __init__(self, root: Path, sessions: Any = None) -> None:
         self.root = root
         self.sessions = sessions  # for the report shown on top of a prototype's page
-        self._handlers: dict[str, type[BaseHTTPRequestHandler]] = {}
+        self._handlers: dict[str, tuple[int, type[BaseHTTPRequestHandler]]] = {}  # slug → (mtime, class)
         self._lock = threading.Lock()
 
     def folders(self) -> dict[str, Path]:
@@ -264,19 +264,22 @@ class ProtoServer:
         return n
 
     def handler(self, slug: str) -> type[BaseHTTPRequestHandler]:
-        """The prototype's handler class, importing its server.py once."""
+        """The prototype's handler class. Its server.py is imported once and again only
+        after the file changes (a rebuild or a hand edit), so the page never runs stale code."""
         with self._lock:
-            if slug in self._handlers:
-                return self._handlers[slug]
             folder = self.folders().get(slug)
             if folder is None:
                 raise LookupError(f"прототипа {slug} нет")
+            stamp = (folder / "server.py").stat().st_mtime_ns if (folder / "server.py").exists() else 0
+            cached = self._handlers.get(slug)
+            if cached and cached[0] == stamp:
+                return cached[1]
             module = self._import(slug, folder)
             classes = [v for v in vars(module).values() if isinstance(v, type)
                        and issubclass(v, BaseHTTPRequestHandler) and v.__module__ == module.__name__]
             if not classes:
                 raise ProtoError("в server.py нет обработчика запросов")
-            self._handlers[slug] = classes[0]
+            self._handlers[slug] = (stamp, classes[0])
             return classes[0]
 
     def _import(self, slug: str, folder: Path) -> ModuleType:
