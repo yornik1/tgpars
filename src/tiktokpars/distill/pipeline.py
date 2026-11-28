@@ -773,6 +773,7 @@ def make_poc_report(store: service.Store, video_id: str) -> dict[str, Any] | Non
         "real": str(report.get("real") or "")[:300],
         "fake": str(report.get("fake") or "")[:400],
         "use": str(report.get("use") or "")[:300],
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),  # the bar says how fresh it is
     }
     with sessions() as session:
         row = session.scalar(select(Analysis).where(Analysis.video_id == video_id,

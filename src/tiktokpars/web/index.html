@@ -25,7 +25,7 @@ code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; font-siz
 header { position: sticky; top: 0; z-index: 5; background: rgba(17,18,20,.96); backdrop-filter: blur(6px); border-bottom: 1px solid var(--line); }
 .hbar { max-width: 1180px; margin: 0 auto; padding: 10px 16px; display: flex; align-items: center; gap: 18px; }
 .brand { font-weight: 700; font-size: 16px; white-space: nowrap; }
-nav.tabs { display: flex; gap: 4px; overflow-x: auto; }
+nav.tabs { display: flex; gap: 4px; overflow-x: auto; min-width: 0; flex: 1 1 auto; scrollbar-width: none; }
 nav.tabs button { background: none; border: 0; padding: 7px 12px; border-radius: 8px; color: var(--muted); white-space: nowrap; }
 nav.tabs button.active { background: var(--panel2); color: var(--text); }
 nav.tabs .n { font-size: 11px; color: var(--muted); margin-left: 4px; }
@@ -401,11 +401,11 @@ dialog.wide { max-width: 980px; }
         <h3>Что приходит в Telegram</h3>
         <ul class="small" style="margin:0;padding-left:18px">
           <li>готова проверка в вебе свежего видео (возраст — настройка выше) или любого видео, где ты нажал ⭐/🧪</li>
-          <li>прототип готов — с командой запуска</li>
+          <li>прототип готов — вопрос, ответ и ссылка на его страницу здесь, на сайте</li>
           <li>нажатая проверка или прототип не получились даже после всех повторов</li>
           <li>конвейер встал: модель не залогинена или подписка не работает (раз в день)</li>
         </ul>
-        <div class="small" style="margin-top:6px">Бот и чат берутся из <code>TG_BOT_TOKEN</code> и <code>TG_ALERT_CHAT_ID</code> в <code>.env</code>.</div>
+        <div class="small" style="margin-top:6px">Бот и чат настраиваются один раз в файле настроек проекта.</div>
       </div>
     </div>
   </div>
@@ -550,7 +550,7 @@ const STAGE = { transcribe: "текст", triage: "отбор", distill: "раз
 const STAGE_TITLE = { transcribe: "Текст видео", triage: "Отбор", distill: "Разбор", dig: "Проверка в вебе", poc: "Прототип" };
 // Inner steps that show up only in the token tables («Статистика»).
 const STEP_TITLE = { ...STAGE_TITLE, dig_frames: "Проверка: кадры видео", dig_match: "Проверка: пост автора в Telegram",
-  scout: "Разведка: поиск каналов", scout_card: "Разведка: пробная карточка" };
+  scout: "Разведка: поиск каналов", scout_card: "Разведка: пробная карточка", poc_report: "Прототип: отчёт простыми словами" };
 const DOING = { transcribe: "достаю текст", triage: "отбираю", distill: "разбираю", dig: "проверяю в вебе", poc: "собираю прототип" };
 const STATUS = { queued: "ждёт", running: "идёт", done: "готово", error: "ошибка", removed: "убрано", skipped: "пропущено" };
 const SKIP = {
@@ -630,7 +630,10 @@ $$("dialog [data-close]").forEach((b) => b.onclick = () => b.closest("dialog").c
 // --- tabs: Лента / Каналы / Очереди / Статистика / Настройки ---------------------
 const TABS = ["feed", "channels", "protos", "scout", "queues", "stats", "settings"];
 const loaders = {};
+const TAB_ALIAS = { queue: "queues", stat: "stats", statistics: "stats", proto: "protos", prototypes: "protos",
+  channel: "channels", setting: "settings", "": "feed" };
 function show(name, arg) {
+  name = TAB_ALIAS[name] ?? name;
   if (!TABS.includes(name)) name = "feed";
   state.tab = name;
   TABS.forEach((t) => { $("#tab-" + t).hidden = t !== name; });
@@ -665,7 +668,7 @@ function renderHeader() {
   $("#wdot").classList.toggle("alive", alive);
   $("#wtext").textContent = (alive ? "работает" : "остановлено") + (vibeFree(ov) ? " · Vibe без лимита" : q ? ` · окно ${pct(q.five_hour)} · ${ov.llm_backend === "vibe" ? "месяц" : "неделя"} ${pct(q.seven_day)}` : "");
   $("#n-queues").innerHTML = (ov.errors ? `<span class="e">${esc(ov.errors)} ошиб.</span> · ` : "") + (ov.waiting ? esc(ov.waiting) : "");
-  const nCh = state.channels.length || ov.channels.length;
+  const nCh = state.channels.length || ov.n_accounts || ov.channels.length;
   $("#n-channels").textContent = nCh ? String(nCh) : "";
 }
 function renderStatus() {
@@ -956,10 +959,9 @@ function cardHtml(c) {
   const dugLabel = c.dig ? "🔎 Проверено" : "🔎 Проверить";
   const pocLabel = c.poc ? "🧪 Прототип готов" : "🧪 Прототип";
   const risk = { low: "низкий", medium: "средний", high: "высокий" }[c.dig?.scam_risk];
-  const pocWhere = c.poc && (c.poc.path || c.poc.dir || c.poc.folder);
   const nRefs = arr(c.dig?.refs).filter((r) => r.source === "tg" || r.source === "frames").length;
   const results = (c.dig ? `<div class="result">🔎 <b>Проверено:</b> ${nRefs ? `🔗 найдено ${esc(nRefs)} · ` : ""}${esc(c.dig.verdict || "готово")}${risk ? ` · риск обмана: ${esc(risk)}` : ""}${(c.dig.poc_worth && !c.poc) ? " · стоит прототипа" : ""}</div>` : "")
-    + (c.poc ? `<div class="result">🧪 <b>Прототип:</b> ${esc(c.poc.summary || "готов")}${pocWhere ? ` · <code>${esc(pocWhere)}</code>` : ""}</div>` : "");
+    + (c.poc ? `<div class="result">🧪 <b>Прототип:</b> ${esc(c.poc.report?.answer || c.poc.result || "готов")}${c.poc.slug ? ` · <a href="/p/${esc(encodeURIComponent(c.poc.slug))}/" target="_blank" rel="noopener">открыть</a>` : ""}</div>` : "");
   return `<article class="panel fcard ${esc(c.platform)}" data-id="${esc(c.video_id)}">
     ${open ? `<a class="fthumb" href="${esc(open)}" target="_blank" rel="noopener noreferrer">` : '<div class="fthumb">'}
       ${c.thumb ? `<img loading="lazy" src="${esc(c.thumb)}" alt="">` : ""}
@@ -1617,7 +1619,7 @@ const SETTINGS = [
   ["auto_burn_from_hour", "Ночь с (час)", "по местному времени, 0–23", "1"],
   ["auto_burn_to_hour", "Ночь до (час)", "в этот час ночное «жечь» выключается, остаток окна — тебе", "1"],
   ["auto_burn_week_max", "Не включать ночью, если неделя заполнена на", "доля: 0.8 = 80%", "0.05"],
-  ["Mistral Vibe (если TT_LLM_BACKEND=vibe)"],
+  ["Mistral Vibe (когда конвейер работает через Mistral)"],
   ["vibe_tokens_month", "Токенов Vibe в месяц", "вход + выход; при исчерпании вызовы стоят до 1-го числа; 0 = без лимита", "100000"],
   ["vibe_burst", "Одно 5-часовое окно может потратить долей месяца", "1 = ровно поровну; 3 = в 3 раза больше среднего (для «🔥»)", "0.5"],
   ["Тонкие настройки", true],
@@ -1752,7 +1754,9 @@ function renderProtos() {
   $("#pr-hidedemo").textContent = `Скрыть все демо (${demo.length})`;
   const shown = items.filter(PR_FILTERS.find(([k]) => k === prs.filter)[2]);
   $("#pr-list").innerHTML = shown.length ? shown.map(protoHtml).join("")
-    : `<div class="empty">${items.length ? "Здесь пусто." : "Прототипов пока нет — нажмите 🧪 на карточке в ленте."}</div>`;
+    : `<div class="empty">${!items.length ? "Прототипов пока нет — нажмите 🧪 на карточке в ленте."
+      : prs.filter === "hidden" ? "Скрытых нет. «Скрыть» на карточке убирает прототип сюда, вернуть можно здесь же."
+      : "В этом фильтре пусто."}</div>`;
   if (state.proto) {
     const el = document.getElementById("pr-" + state.proto);
     if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "center" }); }
@@ -1802,7 +1806,11 @@ async function hideProtos(slugs, hidden) {
   say(hidden ? `Скрыто: ${slugs.length} — вернуть можно в «Скрытые»` : "Возвращено");
 }
 $("#pr-filter").onclick = (e) => { const b = e.target.closest("[data-prf]"); if (b) { prs.filter = b.dataset.prf; renderProtos(); } };
-$("#pr-hidedemo").onclick = () => hideProtos(prs.items.filter(PR_FILTERS[2][2]).map((r) => r.slug), true);
+$("#pr-hidedemo").onclick = async () => {
+  const slugs = prs.items.filter(PR_FILTERS[2][2]).map((r) => r.slug);
+  if (!await ask(`Скрыть все демо (${slugs.length})?`, "Они уйдут в «Скрытые», ничего не удаляется: вернуть можно там.", "Скрыть")) return;
+  hideProtos(slugs, true);
+};
 $("#pr-list").onclick = async (e) => {
   const h = e.target.closest("[data-hide]");
   if (h) return hideProtos([h.dataset.hide], h.dataset.to === "1");

@@ -1103,6 +1103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with sessions() as session:
             quota = quota_json(session)
             channels = channel_progress(session)
+            n_accounts = session.scalar(select(func.count()).select_from(Account)) or 0
             running = running_json(session)
         notices = notices_json(sessions, burn_state)
         counts = queue.counts(sessions)
@@ -1115,6 +1116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "vibe_budget": (vibe_budget_json(sessions)
                             if store.settings.llm_backend == "vibe" else None),
             "channels": channels, "running": running, "waiting": waiting, "errors": errors,
+            "n_accounts": n_accounts,  # rows on the «Каналы» tab, for its counter
             "unprocessed": sum(c["unprocessed"] for c in channels),
             "last_discover_at": iso_utc(last),
             "discover_every_min": cfg.get(sessions, "discover_every_min"),

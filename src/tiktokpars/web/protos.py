@@ -3,8 +3,8 @@
 Each prototype is a folder ``prototypes/NNN-slug/`` with a stdlib ``server.py`` whose
 ``BaseHTTPRequestHandler`` subclass serves its one screen and its ``/api/...``. No
 server is started for it: ``/p/<slug>/...`` on the site's own port runs that handler
-class in this process on an in-memory socket (the module is imported once, on the
-first visit). The prototype's pages use absolute paths (``fetch("/api/run")``), so its
+class in this process on an in-memory socket (the module is imported on the
+first visit and again whenever its server.py changes). The prototype's pages use absolute paths (``fetch("/api/run")``), so its
 HTML gets a small script that puts ``/p/<slug>`` in front of them.
 """
 
@@ -18,6 +18,7 @@ import os
 import re
 import sys
 import threading
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -130,7 +131,24 @@ def _esc(text: Any) -> str:
             .replace('"', "&quot;"))
 
 
-_RUN_HINT = re.compile(r"server\.py|127\.0\.0\.1|localhost|порт|python3", re.IGNORECASE)
+_RUN_HINT = re.compile(
+    r"server\.py|\.py\b|\.sh\b|127\.0\.0\.1|localhost|порт|python3?\b|\bnpx\b|\bexport\b|\bchmod\b"
+    r"|\bcd\s|\bpip\b|терминал|командн|запуст\w*\s+(сервер|скрипт)", re.IGNORECASE)
+
+
+def without_commands(text: str) -> str:
+    """Drop the sentences that tell the person to run something: the page is already open."""
+    parts = re.split(r"(?<=[.;!?])\s+", str(text or "").strip())
+    return " ".join(x for x in parts if x and not _RUN_HINT.search(x)).strip()
+
+
+def _when(iso: str) -> str:
+    try:
+        dt = datetime.fromisoformat(iso).astimezone()
+    except (TypeError, ValueError):
+        return ""
+    months = ("янв.", "февр.", "марта", "апр.", "мая", "июня", "июля", "авг.", "сент.", "окт.", "нояб.", "дек.")
+    return f"{dt.day} {months[dt.month - 1]}, {dt:%H:%M}"
 
 
 def report_html(slug: str, report: dict[str, Any] | None) -> str:
@@ -160,12 +178,15 @@ def report_html(slug: str, report: dict[str, Any] | None) -> str:
         return f'<div data-site style="{style}">{nav}</div>'
     icon, label = STATUS_LABEL.get(report.get("status"), STATUS_LABEL["demo"])
     color = {"real": "#3ecf8e", "partial": "#e0b341"}.get(report.get("status"), "#ff8a65")
+    fake_text, use_text = without_commands(report.get("fake")), without_commands(report.get("use"))
     fake = (f'<div style="margin-top:6px;color:#aab">Что выдумано и как сделать настоящим: '
-            f'{_esc(report.get("fake"))}</div>') if report.get("fake") else ""
-    use = (f'<div style="margin-top:6px;color:#aab">Как пользоваться: {_esc(report.get("use"))}</div>'
-           if report.get("use") and not _RUN_HINT.search(report["use"]) else "")
+            f'{_esc(fake_text)}</div>') if fake_text else ""
+    use = f'<div style="margin-top:6px;color:#aab">Как пользоваться: {_esc(use_text)}</div>' if use_text else ""
+    when = _when(report.get("at") or "")
+    stamp = (f'<span style="color:#778;font-weight:400;font-size:13px"> · отчёт от {when}; '
+             f'если запускали на странице ещё раз, свежие числа ниже на самой странице</span>') if when else ""
     return (f'<div data-site style="{style}">{nav}'
-            f'<div style="margin-top:8px"><b style="color:{color}">{icon} {_esc(label)}</b></div>'
+            f'<div style="margin-top:8px"><b style="color:{color}">{icon} {_esc(label)}</b>{stamp}</div>'
             f'<div style="margin-top:4px;color:#aab">Вопрос: {_esc(report.get("question"))}</div>'
             f'<div style="margin-top:2px;font-size:17px"><b>{_esc(report.get("answer"))}</b></div>'
             f'{fake}{use}</div>')

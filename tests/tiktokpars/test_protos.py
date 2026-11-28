@@ -167,3 +167,14 @@ def test_edited_server_py_is_picked_up_without_a_restart(tmp_path):
     st = (d / "server.py").stat()
     os.utime(d / "server.py", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
     assert b'"hi": "rebuilt"' in server.serve("one", "GET", "/api/hello", {}, b"")[2]
+
+
+def test_bar_drops_run_commands_and_says_how_fresh_it_is():
+    from tiktokpars.web.protos import report_html, without_commands
+    assert without_commands("Нажать «Проверить». Полный набор: python3 runner.py --full.") == "Нажать «Проверить»."
+    assert without_commands("Запустить сервер, открыть адрес и нажать кнопку") == ""
+    bar = report_html("s", {"status": "partial", "question": "Q?", "answer": "6 из 8.",
+                            "fake": "Две задачи упали. Нужно export KEY=1 и sh bench.sh",
+                            "at": "2026-11-28T20:43:29+00:00"})
+    assert "export" not in bar and "bench.sh" not in bar and "Две задачи упали." in bar
+    assert "отчёт от 28 нояб." in bar
