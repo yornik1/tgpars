@@ -56,7 +56,7 @@ from ..media import TooLongForWhisper
 from ..targets import Channel
 from . import burn, dedup, dig_sources, poc, queue, vibe_quota
 from . import settings as cfg
-from .llm import STAGES, extract_json, run_claude
+from .llm import STAGES, agent_cli_path, extract_json, run_claude
 from .notify import STOP_KINDS, error_kind
 from .profile import compact_profile
 from .prompts import (
@@ -666,7 +666,7 @@ def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
     )
     if not res.ok:
         raise _llm_failed(res)
-    check = run_poc_check(claim.folder)
+    check = run_poc_check(claim.folder, agent_cli_path(pipe.store.settings))
     files = sorted(p.name for p in claim.folder.rglob("*") if p.is_file())
     summary = extract_json(res.text or "") or {"summary": (res.text or "")[:500]}
     result = {**summary, "path": str(claim.folder), "slug": claim.slug,
@@ -688,19 +688,42 @@ def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
                   report=report)
 
 
+def recheck_poc(store: service.Store, video_id: str) -> dict[str, Any] | None:
+    """«↻ Проверить заново»: run the prototype's check.py again, then a fresh report."""
+    with store.sessions() as session:
+        row = session.scalar(select(Analysis).where(Analysis.video_id == video_id,
+                                                    Analysis.kind == "poc"))
+        data = json.loads(row.json or "{}") if row else {}
+    folder = Path(data.get("path") or "")
+    if not folder.is_dir():
+        raise LookupError(f"у видео {video_id} нет прототипа")
+    check = run_poc_check(folder, agent_cli_path(store.settings))
+    if check:
+        with store.sessions() as session:
+            row = session.scalar(select(Analysis).where(Analysis.video_id == video_id,
+                                                        Analysis.kind == "poc"))
+            stored = json.loads(row.json or "{}")
+            stored["check"] = check
+            row.json = json.dumps(stored, ensure_ascii=False)
+            session.commit()
+    return make_poc_report(store, video_id)
+
+
 POC_STATUS = ("real", "partial", "demo")
 POC_CHECK_TIMEOUT_S = 600
 # What check.py may see: enough to find and use the logged-in claude/vibe CLIs, no keys.
 _CHECK_ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER")
 
 
-def run_poc_check(folder: Path) -> dict[str, Any] | None:
+def run_poc_check(folder: Path, path: str | None = None) -> dict[str, Any] | None:
     """Run the prototype's own ``check.py`` once right after the build, so it opens with a
     real answer (``result.json``). None when there is no check.py."""
     script = folder / "check.py"
     if not script.is_file():
         return None
     env = {k: os.environ[k] for k in _CHECK_ENV_KEEP if k in os.environ}
+    if path:
+        env["PATH"] = path
     env["VIBE_SESSION_LOGGING__ENABLED"] = "false"  # no Vibe journals from prototypes either
     started = _time.monotonic()
     try:

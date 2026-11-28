@@ -1767,9 +1767,23 @@ function protoHtml(r) {
         ${r.readme ? `<details><summary>README целиком</summary><pre>${esc(r.readme)}</pre></details>` : ""}
         <div class="small muted" style="margin-top:6px">папка: <code>${esc(r.folder)}</code></div></details>
     </div>
-    <a class="btn ${rep.status === "demo" ? "" : "primary"}" href="${esc(r.url)}" target="_blank" rel="noopener">▶ Открыть</a></div>`;
+    <div style="display:flex;flex-direction:column;gap:6px;align-items:stretch">
+      <a class="btn ${rep.status === "demo" ? "" : "primary"}" href="${esc(r.url)}" target="_blank" rel="noopener">▶ Открыть</a>
+      ${r.video_id ? `<button class="btn small" data-recheck="${esc(r.slug)}" title="Запустить проверку прототипа ещё раз и переписать отчёт (до ~10 минут)">↻ Проверить заново</button>` : ""}
+      ${r.check ? `<span class="small muted">${r.check.ok ? "проверка прошла" : "проверка упала"} · ${esc(r.check.seconds)} с</span>` : ""}
+    </div></div>`;
 }
 loaders.protos = loadProtos;
+$("#pr-list").onclick = async (e) => {
+  const b = e.target.closest("[data-recheck]");
+  if (!b) return;
+  b.disabled = true;
+  b.textContent = "проверяю…";
+  try {
+    const job = await api(`/api/protos/${encodeURIComponent(b.dataset.recheck)}/recheck`, { method: "POST" });
+    track(job, () => { say("Прототип проверен заново — отчёт обновлён"); loadProtos(); });
+  } catch (err) { fail(err); b.disabled = false; b.textContent = "↻ Проверить заново"; }
+};
 $("#sc-find-form").onsubmit = async (e) => {
   e.preventDefault();
   const topics = $("#sc-topics").value.split(";").map((t) => t.trim()).filter(Boolean);

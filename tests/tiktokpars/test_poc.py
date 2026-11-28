@@ -197,3 +197,13 @@ def test_rebuild_message_carries_the_demo_report():
                       {"status": "demo", "answer": "Ответа нет", "fake": "ответы моделей"})
     assert msg.startswith("## ПЕРЕСБОРКА") and "ответы моделей" in msg and "check.py" in msg
     assert not poc_message({"headline": "H"}, {}, {"status": "real"}).startswith("## ПЕРЕСБОРКА")
+
+
+def test_agent_cli_path_finds_claude_and_vibe_dirs(tmp_path):
+    from types import SimpleNamespace
+
+    from tiktokpars.distill.llm import agent_cli_path
+    s = SimpleNamespace(claude_bin="/opt/homebrew/bin/claude", vibe_bin="/Users/x/.local/bin/vibe")
+    path = agent_cli_path(s, base="/usr/bin:/bin")
+    assert path.split(":")[:2] == ["/opt/homebrew/bin", "/Users/x/.local/bin"]
+    assert path.endswith("/usr/bin:/bin")

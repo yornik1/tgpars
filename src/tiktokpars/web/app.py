@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import threading
 import time
 import uuid
@@ -53,6 +54,7 @@ from ..db.models import (
 )
 from ..distill import burn, feed, pipeline, queue, scout, vibe_quota
 from ..distill import settings as cfg
+from ..distill.llm import agent_cli_path
 from ..distill.notify import error_kind
 from ..distill.profile import read_profile, write_profile
 from ..distill.prompts import CATEGORY_LABELS
@@ -515,6 +517,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await call_next(request)
     app.state.store, app.state.jobs = store, jobs
     protos = ProtoServer(Path(settings.prototypes_dir), store.sessions)
+    # Prototypes run in this process and call the logged-in claude/vibe by name.
+    os.environ["PATH"] = agent_cli_path(settings)
+    os.environ["VIBE_SESSION_LOGGING__ENABLED"] = "false"
 
     # --- «Прототипы»: listed here, opened on this same port under /p/<slug>/ ----------
 
@@ -522,6 +527,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def protos_list() -> dict[str, Any]:
         with store.sessions() as session:
             return {"items": protos.listing(session)}
+
+    @app.post("/api/protos/{slug}/recheck")
+    def proto_recheck(slug: str) -> dict[str, Any]:
+        """«↻ Проверить заново»: the prototype's check.py again and a fresh report."""
+        item = next((i for i in protos_list()["items"] if i["slug"] == slug), None)
+        if item is None or not item["video_id"]:
+            raise HTTPException(404, f"прототипа {slug} нет")
+
+        def run(job: Job) -> dict[str, Any]:
+            report = pipeline.recheck_poc(store, item["video_id"])
+            if not report:
+                raise JobError("проверка прошла, но отчёт не написался — попробуйте ещё раз")
+            return report
+
+        return jobs.submit("collect", f"proto-{slug}", f"Прототип: проверяю «{item['title']}»", run).public()
 
     @app.get("/p/{slug}")
     def proto_root(slug: str) -> RedirectResponse:

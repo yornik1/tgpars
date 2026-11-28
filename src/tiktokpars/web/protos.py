@@ -192,6 +192,8 @@ class ProtoServer:
                 "result": data.get("result") or what or data.get("summary") or "",
                 "try": data.get("try") or "",
                 "report": data.get("report") or None,
+                "check": {k: (data.get("check") or {}).get(k) for k in ("ok", "seconds")}
+                if data.get("check") else None,
                 "summary": data.get("summary") or "", "next": data.get("next") or "",
                 "readme": readme[:6000],
                 "video_id": a.video_id if a else None,

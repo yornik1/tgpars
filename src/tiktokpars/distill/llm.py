@@ -647,3 +647,19 @@ def run_claude_pressed(store, stage: str, prompt: str, *, waits=PRESSED_WAITS,
         sleep(wait)
         res = run_claude(store, stage, prompt, **kwargs)
     return res
+
+
+def agent_cli_path(settings, base: str | None = None) -> str:
+    """PATH that finds the logged-in ``claude`` and ``vibe`` CLIs. launchd's PATH lacks
+    ~/.local/bin (vibe) and /opt/homebrew/bin, so prototypes calling them by name failed."""
+    dirs = []
+    for binary in (settings.claude_bin, settings.vibe_bin):
+        found = shutil.which(binary) or binary
+        if os.path.isabs(found):
+            dirs.append(os.path.dirname(found))
+    rest = (base if base is not None else os.environ.get("PATH", "")).split(os.pathsep)
+    out: list[str] = []
+    for d in [*dirs, *rest]:
+        if d and d not in out:
+            out.append(d)
+    return os.pathsep.join(out)
