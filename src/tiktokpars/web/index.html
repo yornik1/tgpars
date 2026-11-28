@@ -1739,8 +1739,13 @@ loaders.scout = loadScout;
 
 // --- «Прототипы»: what it does first, the button, then where it came from, then details --
 const prs = { filter: "all", items: [] };
-const PR_FILTERS = [["all", "Все", (r) => !r.hidden], ["answer", "С ответом", (r) => !r.hidden && ["real", "partial"].includes(r.report?.status)],
-  ["demo", "Демо", (r) => !r.hidden && (!r.report || r.report.status === "demo")], ["hidden", "Скрытые", (r) => r.hidden]];
+// «Ответа пока нет: …» — a working tool that waits for a press; it is not an answer.
+const prNoAnswer = (r) => /^Ответа (пока )?нет/i.test(r.report?.answer || "");
+const PR_FILTERS = [["all", "Все", (r) => !r.hidden],
+  ["answer", "С ответом", (r) => !r.hidden && ["real", "partial"].includes(r.report?.status) && !prNoAnswer(r)],
+  ["demo", "Демо", (r) => !r.hidden && (!r.report || r.report.status === "demo")],
+  ["tool", "Ждут нажатия", (r) => !r.hidden && r.report?.status === "partial" && prNoAnswer(r)],
+  ["hidden", "Скрытые", (r) => r.hidden]];
 async function loadProtos() {
   try { prs.items = (await api("/api/protos")).items; } catch (err) { say("Прототипы: " + err.message, "error"); return; }
   renderProtos();
@@ -1756,6 +1761,7 @@ function renderProtos() {
   $("#pr-list").innerHTML = shown.length ? shown.map(protoHtml).join("")
     : `<div class="empty">${!items.length ? "Прототипов пока нет — нажмите 🧪 на карточке в ленте."
       : prs.filter === "hidden" ? "Скрытых нет. «Скрыть» на карточке убирает прототип сюда, вернуть можно здесь же."
+      : prs.filter === "tool" ? "Таких нет: у каждого рабочего прототипа уже есть ответ."
       : "В этом фильтре пусто."}</div>`;
   if (state.proto) {
     const el = document.getElementById("pr-" + state.proto);
@@ -1767,7 +1773,7 @@ const PR_STATUS = { real: ["✅", "Работает на настоящих да
 // Order: what we wanted to know → what came out (real or demo) → open → how → details.
 function protoHtml(r) {
   const rep = r.report || {};
-  const st = PR_STATUS[rep.status];
+  const st = rep.status === "partial" && prNoAnswer(r) ? ["▶", "Работает, ответа пока нет: нажмите кнопку на странице", "warn"] : PR_STATUS[rep.status];
   const from = r.headline ? `по видео${r.username ? " @" + esc(r.username) : ""}: ${r.video_url && safeUrl(r.video_url) ? link(r.video_url, r.headline) : esc(r.headline)}` : "";
   const how = (rep.how || []).map((x) => `<li>${esc(x)}</li>`).join("");
   const det = [rep.real ? `<b>Настоящее:</b> ${esc(rep.real)}` : "", rep.fake ? `<b>Выдумано и как сделать настоящим:</b> ${esc(rep.fake)}` : "",

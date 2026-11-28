@@ -177,6 +177,8 @@ def report_html(slug: str, report: dict[str, Any] | None) -> str:
     if not report.get("answer"):
         return f'<div data-site style="{style}">{nav}</div>'
     icon, label = STATUS_LABEL.get(report.get("status"), STATUS_LABEL["demo"])
+    if report.get("status") == "partial" and re.match(r"Ответа (пока )?нет", str(report.get("answer"))):
+        icon, label = "▶", "Работает, ответа пока нет: нажмите кнопку ниже"
     color = {"real": "#3ecf8e", "partial": "#e0b341"}.get(report.get("status"), "#ff8a65")
     fake_text, use_text = without_commands(report.get("fake")), without_commands(report.get("use"))
     fake = (f'<div style="margin-top:6px;color:#aab">Что выдумано и как сделать настоящим: '
