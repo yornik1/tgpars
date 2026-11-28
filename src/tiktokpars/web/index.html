@@ -146,6 +146,7 @@ h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: v
 .fstage .s b { color: var(--text); font-weight: 600; } .fstage .s .e { color: var(--bad); }
 .qtools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
 #q-allbox { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; color: var(--text); }
+.qlinks { font-size: 13px; margin-top: 3px; } .qlinks a { margin-right: 2px; }
 .qrow { display: grid; grid-template-columns: 22px 42px minmax(0, 1fr) auto auto; gap: 4px 12px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); }
 .qrow:first-child { border-top: 0; }
 .qrow.bad { background: #1f1414; }
@@ -344,11 +345,18 @@ dialog.wide { max-width: 980px; }
   <div class="panel sc-base" id="sc-base"></div>
 </section>
 
+<!-- ===== ОДНА КАРТОЧКА (#card/<id>): ссылка из очередей, прототипов, каналов ===== -->
+<section id="tab-card" hidden>
+  <div class="row" style="margin-bottom:10px"><button class="btn small ghost" id="card-back">← назад</button>
+</div>
+  <div id="card-one"><div class="empty"><span class="spin"></span></div></div>
+</section>
+
 <!-- ===== ОЧЕРЕДИ ===== -->
 <section id="tab-queues" hidden>
   <div class="funnel" id="funnel"></div>
   <div class="qtools">
-    <label class="chip" id="q-allbox" title="Отметить все видео в списке, которые ещё ждут, идут или с ошибкой"><input type="checkbox" id="q-all"> Выбрать все</label>
+    <label class="chip" id="q-allbox" title="Отметить все видео, показанные ниже"><input type="checkbox" id="q-all"> Выбрать все</label>
     <div class="chips" id="q-status"></div>
     <select id="q-channel"></select>
     <span class="sp"></span>
@@ -361,6 +369,7 @@ dialog.wide { max-width: 980px; }
     <button class="btn small" id="q-selall">Выбрать все показанные</button>
     <button class="btn small" id="q-selclear">Снять</button>
     <button class="btn small" id="q-selretry">↻ Повторить ошибки</button>
+    <button class="btn small" id="q-selrestore" hidden>↩ Вернуть в очереди</button>
     <button class="btn small danger" id="q-selremove">🗑 Убрать из очередей</button>
   </div>
   <div class="legend">
@@ -633,20 +642,22 @@ function ask(title, html, yes = "Да") {
 $$("dialog [data-close]").forEach((b) => b.onclick = () => b.closest("dialog").close());
 
 // --- tabs: Лента / Каналы / Очереди / Статистика / Настройки ---------------------
-const TABS = ["feed", "channels", "protos", "scout", "queues", "stats", "settings"];
+const TABS = ["feed", "channels", "protos", "scout", "queues", "stats", "settings", "card"];
 const loaders = {};
 const TAB_ALIAS = { queue: "queues", stat: "stats", statistics: "stats", proto: "protos", prototypes: "protos",
   channel: "channels", setting: "settings", "": "feed" };
 function show(name, arg) {
   name = TAB_ALIAS[name] ?? name;
   if (!TABS.includes(name)) name = "feed";
+  if (name === "card") { if (!arg && !state.cardId) name = "feed"; else state.cardId = arg || state.cardId; }
   state.tab = name;
-  TABS.forEach((t) => { $("#tab-" + t).hidden = t !== name; });
   $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   if (name === "channels" && arg) state.ch = arg;
   if (name === "protos") state.proto = arg || null;
+  TABS.forEach((t) => { $("#tab-" + t).hidden = t !== name; });
   const hash = "#" + name + (name === "channels" && state.ch ? "/" + state.ch : "")
-    + (name === "protos" && state.proto ? "/" + state.proto : "");
+    + (name === "protos" && state.proto ? "/" + state.proto : "")
+    + (name === "card" ? "/" + state.cardId : "");
   if (location.hash !== hash) history.replaceState(null, "", hash);
   loaders[name]?.();
 }
@@ -830,7 +841,8 @@ async function loadFeed(append = false) {
   } catch (err) { if (seq === feedSeq) say("Лента: " + err.message, "error"); }
   renderFeed();
 }
-const allCards = () => [...(fs.data?.ready || []), ...(fs.data?.new || []), ...(fs.data?.best || []), ...fs.cards];
+const allCards = () => [...(fs.data?.ready || []), ...(fs.data?.new || []), ...(fs.data?.best || []), ...fs.cards,
+  ...(state.oneCard ? [state.oneCard] : [])];
 // Does a card with these marks still belong on the open tab?
 function belongs(c) {
   const fb = new Set(c.feedback || []);
@@ -1021,7 +1033,7 @@ function cardHtml(c) {
     + (c.poc ? `<div class="result">🧪 <b>Прототип:</b> ${esc(c.poc.report?.answer || c.poc.result || "готов")}${c.poc.slug ? ` · <a href="/p/${esc(encodeURIComponent(c.poc.slug))}/" target="_blank" rel="noopener">открыть</a>` : ""}</div>` : "");
   return `<article class="panel fcard ${esc(c.platform)}" data-id="${esc(c.video_id)}">
     ${open ? `<a class="fthumb" href="${esc(open)}" target="_blank" rel="noopener noreferrer">` : '<div class="fthumb">'}
-      ${c.thumb ? `<img loading="lazy" src="${esc(c.thumb)}" alt="">` : ""}
+      <img loading="lazy" src="${esc(c.thumb || "/files/thumb/" + encodeURIComponent(c.video_id))}" alt="" onerror="this.style.visibility='hidden'">
       ${c.duration ? `<span class="dur">${esc(dur(c.duration))}</span>` : ""}${open ? "</a>" : "</div>"}
     <div class="fhead">
       <div class="fmeta">
@@ -1123,11 +1135,30 @@ async function onCardClick(e) {
       if (!undo && kind === "done" && prevFb.includes("todo")) fs.counts.todo = Math.max(0, fs.counts.todo - 1);
       if (!undo && kind === "todo" && prevFb.includes("done")) fs.counts.done = Math.max(0, fs.counts.done - 1);
     }
-    renderFeed();
+    if (state.tab === "card") { if (res.card) Object.assign(state.oneCard, res.card); renderOneCard(); } else renderFeed();
     loadOverview();
   } catch (err) { fail(err); b.disabled = false; }
 }
 $("#feed-main").onclick = onCardClick;
+$("#card-one").onclick = onCardClick;
+$("#card-back").onclick = () => (history.length > 1 ? history.back() : show("feed"));
+async function loadOneCard() {
+  const id = state.cardId;
+  $("#card-one").innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  try { state.oneCard = await api(`/api/cards/${encodeURIComponent(id)}`); }
+  catch (err) {
+    state.oneCard = null;
+    $("#card-one").innerHTML = `<div class="empty">Карточки этого видео ещё нет: оно в очереди на текст или разбор. Ход — во вкладке «Очереди».</div>`;
+    return;
+  }
+  fs.open.add(id);  // the card page shows everything at once
+  renderOneCard();
+}
+function renderOneCard() {
+  if (!state.oneCard) return;
+  $("#card-one").innerHTML = cardHtml(state.oneCard);
+}
+loaders.card = loadOneCard;
 $("#feed-arch").onclick = onCardClick;
 $("#cat-chips").onclick = (e) => {
   const chip = e.target.closest("[data-cat]");
@@ -1476,12 +1507,19 @@ function groupItems(items) {
 }
 function qrowHtml(g) {
   const title = g.headline || g.title || "(без описания)";
-  const t = safeUrl(g.url) ? link(g.url, title) : esc(title);
+  const hasCard = g.stages.distill?.status === "done" || g.stages.triage?.status === "done";
+  const t = hasCard ? `<a href="#card/${esc(encodeURIComponent(g.video_id))}" title="Открыть карточку видео">${esc(title)}</a>` : esc(title);
+  const slug = Object.values(g.stages).map((i) => i.poc_slug).find(Boolean);
+  const golinks = [hasCard ? `<a href="#card/${esc(encodeURIComponent(g.video_id))}">📄 карточка</a>` : "",
+    slug ? `<a href="/p/${esc(encodeURIComponent(slug))}/" target="_blank" rel="noopener">🧪 прототип ↗</a>` : "",
+    slug ? `<a href="#protos/${esc(encodeURIComponent(slug))}">в «Прототипах»</a>` : "",
+    safeUrl(g.url) ? `<a href="${esc(g.url)}" target="_blank" rel="noopener noreferrer">▶ видео ↗</a>` : ""].filter(Boolean).join(" · ");
   const items = Object.keys(STAGE).map((s) => g.stages[s]).filter(Boolean);
   const dots = Object.keys(STAGE).map((s) => { const i = g.stages[s];
     return `<i class="${esc(i ? i.status : "")}" title="${esc(STAGE[s])}: ${esc(i ? (STATUS[i.status] || i.status) : "—")}"></i>`; }).join("");
   const notes = items.map((i) => {
     if (i.status === "error") return `<div class="qerr">${esc(STAGE[i.stage])}: ${esc(i.error)} <button class="btn small" data-q="retry" data-id="${esc(i.id)}">↻ Повторить</button></div>`;
+    if (i.status === "skipped" && i.stage === "triage") return "";  // short texts skip triage: normal, not news
     if (i.status === "skipped") return `<div class="qskip">${esc(STAGE[i.stage])} пропущен: ${esc(SKIP[i.error] || i.error || "не нужен")}</div>`;
     if (i.status === "queued" && i.error) return `<div class="qskip">${esc(STAGE[i.stage])} ждёт: ${esc(i.error)}${i.next_attempt_at ? " до " + esc(when(i.next_attempt_at)) : ""}</div>`;
     return "";
@@ -1494,10 +1532,11 @@ function qrowHtml(g) {
     : live ? `<button class="btn small ghost danger" data-q="remove" data-id="${esc(any.id)}" title="Все этапы этого видео → убрано">🗑</button>` : "";
   const bad = items.some((i) => i.status === "error");
   return `<div class="qrow ${bad ? "bad" : ""}" data-vid="${esc(g.video_id)}">
-    <input type="checkbox" data-qpick ${qs.sel.has(g.video_id) ? "checked" : ""} ${live ? "" : "disabled"}>
+    <input type="checkbox" data-qpick ${qs.sel.has(g.video_id) ? "checked" : ""} title="Отметить для действий сверху">
     <img class="th" loading="lazy" src="/files/thumb/${encodeURIComponent(g.video_id)}" alt="" onerror="this.style.visibility='hidden'">
     <div style="min-width:0"><div class="desc">${t}</div>
-      <div class="small">${g.username ? "@" + esc(g.username) + " · " : ""}${now ? `<span class="sbadge running">${esc(DOING[now.stage])}…</span> · ` : ""}${esc(when(g.updated))}</div></div>
+      <div class="small">${g.username ? "@" + esc(g.username) + " · " : ""}${now ? `<span class="sbadge running">${esc(DOING[now.stage])}…</span> · ` : ""}${esc(when(g.updated))}</div>
+      ${golinks ? `<div class="qlinks">${golinks}</div>` : ""}</div>
     <div class="dots">${dots}</div>
     <div class="qbtns">${btn}</div>
     ${notes ? `<div class="qnotes">${notes}</div>` : ""}</div>`;
@@ -1529,7 +1568,7 @@ function renderQueues() {
   $("#q-note").textContent = data.worker_alive ? `обработка работает · пульс ${Math.max(0, Math.round(data.heartbeat_age_s))} с назад` : "обработка не запущена — очередь ждёт";
   $("#q-list").innerHTML = groups.length ? groups.slice(0, qs.shown).map(qrowHtml).join("") : '<div class="empty">Пусто.</div>';
   $("#q-more").hidden = groups.length <= qs.shown;
-  qs.shownIds = groups.slice(0, qs.shown).filter((g) => Object.values(g.stages).some((i) => ["queued", "running", "error"].includes(i.status))).map((g) => g.video_id);
+  qs.shownIds = groups.slice(0, qs.shown).map((g) => g.video_id);
   renderQsel();
 }
 function renderQsel() {
@@ -1539,6 +1578,13 @@ function renderQsel() {
   const errs = qs.data ? qs.data.items.filter((i) => i.status === "error" && qs.sel.has(i.video_id)).length : 0;
   $("#q-selretry").hidden = !errs;
   $("#q-selretry").textContent = `↻ Повторить ошибки (${errs})`;
+  const groups = qs.data ? groupItems(qs.data.items).filter((g) => qs.sel.has(g.video_id)) : [];
+  const removedSel = groups.filter((g) => Object.values(g.stages).every((i) => i.status === "removed"));
+  const live = groups.length - removedSel.length;
+  $("#q-selrestore").hidden = !removedSel.length;
+  $("#q-selrestore").textContent = `↩ Вернуть в очереди (${removedSel.length})`;
+  $("#q-selremove").hidden = !live;
+  $("#q-selremove").textContent = `🗑 Убрать из очередей и ленты (${live})`;
   $("#q-selbar").hidden = !qs.sel.size;
   $("#q-selcount").textContent = `Выбрано видео: ${qs.sel.size}`;
   disarm($("#q-selremove"));
@@ -1561,6 +1607,17 @@ $("#q-selretry").onclick = async () => {
     try { await api(`/api/queues/${encodeURIComponent(i.id)}/retry`, { method: "POST" }); ok++; } catch (err) { fail(err); }
   }
   say(`Поставлено повторно: ${ok} — ${workerNote()}`);
+  qs.sel.clear();
+  loadQueues(); loadOverview();
+};
+$("#q-selrestore").onclick = async () => {
+  const groups = groupItems(qs.data?.items || []).filter((g) => qs.sel.has(g.video_id)
+    && Object.values(g.stages).every((i) => i.status === "removed"));
+  let ok = 0;
+  for (const g of groups) {
+    try { await api(`/api/queues/${encodeURIComponent(Object.values(g.stages)[0].id)}/restore`, { method: "POST" }); ok++; } catch (err) { fail(err); }
+  }
+  say(`Возвращено в очереди: ${ok} — ${workerNote()}`);
   qs.sel.clear();
   loadQueues(); loadOverview();
 };

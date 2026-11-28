@@ -9,6 +9,7 @@ run as background jobs that the page polls, so a request never hangs on them.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import subprocess
@@ -873,9 +874,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 select(Analysis.video_id, Analysis.headline)
                 .where(Analysis.video_id.in_(vids), Analysis.kind == "distill")
             ).all())
+            slugs = {a.video_id: json.loads(a.json or "{}").get("slug") for a in session.scalars(
+                select(Analysis).where(Analysis.video_id.in_(vids), Analysis.kind == "poc"))}
         return {
             "counts": queue.counts(sessions),
-            "items": [item_json(i, videos.get(i.video_id), heads.get(i.video_id)) for i in items],
+            "items": [{**item_json(i, videos.get(i.video_id), heads.get(i.video_id)),
+                       "poc_slug": slugs.get(i.video_id)} for i in items],
             **worker_json(sessions),
         }
 

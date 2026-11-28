@@ -314,7 +314,12 @@ def test_queues_list_remove_restore_retry(tmp_path, monkeypatch):
         bad_id = bad.id
         first_id = s.query(PipelineItem).filter_by(video_id="v0", stage="transcribe").one().id
 
+    from tiktokpars.db.models import Analysis
+    with sessions() as s:  # a built prototype: its row links to /p/<slug>/
+        s.add(Analysis(video_id="v1", kind="poc", json='{"slug": "proto-v1"}'))
+        s.commit()
     data = client.get("/api/queues").json()
+    assert {i["video_id"]: i["poc_slug"] for i in data["items"]}["v1"] == "proto-v1"
     assert data["counts"]["transcribe"] == {"queued": 1} and data["counts"]["dig"] == {"error": 1}
     assert data["worker_alive"] is False and data["heartbeat_age_s"] is None
     item = next(i for i in data["items"] if i["id"] == bad_id)
