@@ -1788,6 +1788,7 @@ function protoHtml(r) {
       ${rep.question ? `<div class="pr-q">Вопрос: ${esc(rep.question)}</div>` : ""}
       <div class="pr-result">${esc(rep.answer || r.result)}</div>
       <div class="pr-from">${from}${from && r.created_at ? " · " : ""}${r.created_at ? esc(when(r.created_at)) : ""}</div>
+      ${safeUrl(rep.source_url) ? `<div class="pr-from">из видео: ${link(rep.source_url, rep.source_title || rep.source_url)}</div>` : ""}
       <details><summary>Как делали и подробности</summary>
         ${how ? `<ul class="small" style="margin:4px 0;padding-left:18px">${how}</ul>` : ""}${det}
         ${r.readme ? `<details><summary>README целиком</summary><pre>${esc(r.readme)}</pre></details>` : ""}

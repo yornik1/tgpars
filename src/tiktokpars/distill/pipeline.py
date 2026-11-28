@@ -779,6 +779,10 @@ def make_poc_report(store: service.Store, video_id: str) -> dict[str, Any] | Non
         row = session.scalar(select(Analysis).where(Analysis.video_id == video_id,
                                                     Analysis.kind == "poc"))
         stored = json.loads(row.json or "{}")
+        old = stored.get("report") or {}
+        for key in ("source_url", "source_title"):  # the video's repo, set by hand, survives a rewrite
+            if old.get(key):
+                report[key] = old[key]
         stored["report"] = report
         row.json = json.dumps(stored, ensure_ascii=False)
         session.commit()

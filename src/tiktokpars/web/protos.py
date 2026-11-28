@@ -162,6 +162,10 @@ def report_html(slug: str, report: dict[str, Any] | None) -> str:
                  f'{_esc(report.get("headline") or "открыть видео")} ↗</a>')
     else:
         video = f'по видео: {_esc(report["headline"])}' if report.get("headline") else ""
+    src = str(report.get("source_url") or "")
+    if src.startswith(("http://", "https://")):  # the repo or tool the video is about
+        video += (f'{" · " if video else ""}из видео: <a href="{_esc(src)}" target="_blank" rel="noopener" '
+                  f'style="{link}">{_esc(report.get("source_title") or src)} ↗</a>')
     # location.origin + /api/...: an absolute URL, so the page's path fixer leaves it alone.
     def reveal(where: str, text: str) -> str:
         js = (f"fetch(location.origin+'/api/protos/{_esc(slug)}/reveal',{{method:'POST',"
