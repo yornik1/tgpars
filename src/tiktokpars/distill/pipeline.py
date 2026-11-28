@@ -430,6 +430,21 @@ def discover(
 # --- stages -------------------------------------------------------------------------
 
 
+# yt-dlp refusals that no retry fixes: the video is skipped, not counted as an error.
+CLOSED_VIDEO = (
+    ("members-only", "только для спонсоров канала"),
+    ("Private video", "приватное видео"),
+    ("video has been removed", "видео удалено"),
+)
+
+
+def closed_video_reason(error: str) -> str | None:
+    for marker, reason in CLOSED_VIDEO:
+        if marker.lower() in (error or "").lower():
+            return reason
+    return None
+
+
 @register("transcribe")
 def handle_transcribe(pipe: Pipeline, item: PipelineItem) -> None:
     sessions = pipe.store.sessions
@@ -438,6 +453,12 @@ def handle_transcribe(pipe: Pipeline, item: PipelineItem) -> None:
             pipe.store, item.video_id, max_whisper_seconds=MAX_WHISPER_SECONDS)
     except TooLongForWhisper:
         _complete(sessions, item, status="skipped", error="длинное видео без субтитров")
+        return
+    except Exception as exc:  # only closed videos are handled here; the rest is re-raised
+        reason = closed_video_reason(str(exc))
+        if reason is None:
+            raise
+        _complete(sessions, item, status="skipped", error=reason)
         return
     text = (transcript.text or "").strip()
     if not text or transcript.source.endswith("(no speech)"):

@@ -546,6 +546,10 @@ const say = (text, status = "done") => {
   setTimeout(() => el.remove(), status === "error" ? 9000 : 4500);
 };
 const pct = (v) => v == null ? "?" : Math.round(v * 100) + "%";
+const tok = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n || 0);
+// Vibe with no budget of our own (vibe_tokens_month = 0): there is no window to fill, only tokens spent.
+const vibeFree = (ov) => ov.llm_backend === "vibe" && !!ov.vibe_budget && !ov.vibe_budget.month_budget;
+const vibeSpent = (vb) => `за месяц ${tok(vb.month_used)} токенов · за 5 ч ${tok(vb.window_used)}`;
 const when = (iso) => iso ? new Date(iso).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 const hm = (iso) => iso ? new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "";
 const usd = (v) => "$" + (v || 0).toFixed(2);
@@ -626,7 +630,7 @@ async function loadOverview() {
 function renderHeader() {
   const ov = state.ov, q = ov.quota, alive = !!ov.worker_alive;
   $("#wdot").classList.toggle("alive", alive);
-  $("#wtext").textContent = (alive ? "работает" : "остановлено") + (q ? ` · окно ${pct(q.five_hour)} · ${ov.llm_backend === "vibe" ? "месяц" : "неделя"} ${pct(q.seven_day)}` : "");
+  $("#wtext").textContent = (alive ? "работает" : "остановлено") + (vibeFree(ov) ? " · Vibe без лимита" : q ? ` · окно ${pct(q.five_hour)} · ${ov.llm_backend === "vibe" ? "месяц" : "неделя"} ${pct(q.seven_day)}` : "");
   $("#n-queues").innerHTML = (ov.errors ? `<span class="e">${esc(ov.errors)} ошиб.</span> · ` : "") + (ov.waiting ? esc(ov.waiting) : "");
   const nCh = state.channels.length || ov.channels.length;
   $("#n-channels").textContent = nCh ? String(nCh) : "";
@@ -662,13 +666,14 @@ function renderStatus() {
   if (b.active) {
     const p = b.progress || {};
     line2 = `<span class="grow">🔥 разобрано ${esc(p.distilled || 0)} видео · в очереди ${esc(p.waiting || 0)} · ${esc(p.dug || 0)} проверено в вебе` +
-      `${p.poc ? ` · ${esc(p.poc)} прототипов` : ""} · окно ${esc(pct(q?.five_hour))}${b.until ? ` (до ${esc(hm(b.until))})` : ""}</span>` +
+      `${p.poc ? ` · ${esc(p.poc)} прототипов` : ""}${vibeFree(ov) ? "" : ` · окно ${esc(pct(q?.five_hour))}`}${b.until ? ` (до ${esc(hm(b.until))})` : ""}</span>` +
       `<button class="btn small" data-burn="stop">Стоп</button>`;
   } else {
     // The numbers come with each background claude call; when the worker has been idle they
     // can be hours old (your own Claude work fills the window meanwhile), so say how old.
     const stale = q && q.ts && (Date.now() - new Date(q.ts).getTime()) > 15 * 60 * 1000;
-    const quota = q ? `${vibe ? "Бюджет Vibe" : "Подписка"}: окно ${esc(pct(q.five_hour))}${q.five_hour_resets_at ? ` (сброс ${esc(hm(q.five_hour_resets_at))})` : ""} · ${vibe ? "месяц" : "неделя"} ${esc(pct(q.seven_day))}`
+    const quota = vibeFree(ov) ? `Vibe: без лимита · ${esc(vibeSpent(ov.vibe_budget))}`
+      : q ? `${vibe ? "Бюджет Vibe" : "Подписка"}: окно ${esc(pct(q.five_hour))}${q.five_hour_resets_at ? ` (сброс ${esc(hm(q.five_hour_resets_at))})` : ""} · ${vibe ? "месяц" : "неделя"} ${esc(pct(q.seven_day))}`
       + (stale ? ` <span class="muted">· данные на ${esc(hm(q.ts))}, сейчас может быть больше</span>` : "")
       : "Подписка: данных о квоте ещё нет";
     line2 = `<span class="grow muted">${quota}</span><button class="btn small fire" data-burn="open" title="Пустить свободную часть 5-часового окна в дело">🔥 Потратить остаток</button>`;
@@ -1490,6 +1495,15 @@ function renderGauges() {
     burnBox = `<div class="small">${q ? `Свободно ~${esc(pct(Math.max(0, 1 - q.five_hour)))} окна до ${esc(hm(q.five_hour_resets_at))}` : "Квоты ещё нет"}</div>
       <button class="btn fire" data-burn="open">🔥 Потратить остаток</button>
       <div class="small">проверить лучшие карточки в вебе, разобрать старые видео каналов</div>`;
+  }
+  if (vibeFree(ov)) {
+    const vb = ov.vibe_budget;
+    if (!b.active) burnBox = `<div class="small">Своего лимита у Vibe нет — «жечь» идёт до конца окна или ночи</div>
+      <button class="btn fire" data-burn="open">🔥 Потратить остаток</button>`;
+    $("#gauges").innerHTML = `<div class="panel gauge"><div class="small">Vibe за 5 часов</div><div class="v">${esc(tok(vb.window_used))}</div><div class="small">токенов, без лимита</div></div>`
+      + `<div class="panel gauge"><div class="small">Vibe за месяц</div><div class="v">${esc(tok(vb.month_used))}</div><div class="small">токенов; потолок — только лимит подписки Mistral</div></div>`
+      + `<div class="panel burnbox">${burnBox}</div>`;
+    return;
   }
   $("#gauges").innerHTML = q
     ? g("Окно 5 часов", q.five_hour, q.five_hour_resets_at ? hm(q.five_hour_resets_at) : "", stale ? `· данные на ${esc(hm(q.ts))}, сейчас может быть больше` : `· данные на ${esc(hm(q.ts))}`)

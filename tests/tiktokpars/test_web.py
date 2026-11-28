@@ -883,4 +883,20 @@ def test_overview_notices_come_from_their_owners(tmp_path, monkeypatch):
     texts = [n["text"] for n in client.get("/api/overview").json()["notices"]]
     assert any("«opus»" in x and "лимит подписки" in x for x in texts)
     assert any("Дневной лимит «dig»" in x and "1 ждут" in x for x in texts)
-    assert any("подписка упёрлась в лимит" in x for x in texts)
+    assert any("модель упёрлась в лимит" in x for x in texts)
+
+
+
+def test_lane_pause_names_the_backend_that_refused():
+    from tiktokpars.web.app import _lane_why
+    assert _lane_why("vibe 5-hour token window used: 251,890 of 208,333 (rate limit)") \
+        == "свой бюджет токенов Vibe (настройка vibe_tokens_month)"
+    assert _lane_why("vibe API error: 429 rate limit") == "лимит Mistral Vibe"
+    assert _lane_why("You've hit your session limit (429)") == "лимит подписки Claude"
+
+
+def test_overview_shows_vibe_tokens_without_a_budget(tmp_path, monkeypatch):
+    client = _feed_client(tmp_path, monkeypatch)
+    client.app.state.store.settings.llm_backend = "vibe"
+    vb = client.get("/api/overview").json()["vibe_budget"]
+    assert vb == {"month_used": 0, "month_budget": 0, "window_used": 0, "window_budget": 0}

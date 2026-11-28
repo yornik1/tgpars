@@ -49,8 +49,9 @@ DEFAULTS: dict[str, Any] = {
     "dedup_threshold": 0.75,
     # Mistral Vibe backend only (TT_LLM_BACKEND=vibe), see distill/vibe_quota.py:
     # tokens (input + output) per calendar month, 0 = no limit; and how many even
-    # shares of the month one 5-hour window may spend (burn and bursts).
-    "vibe_tokens_month": 10_000_000,
+    # shares of the month one 5-hour window may spend (burn and bursts). No budget by
+    # default: Mistral's own allowance is the only ceiling (2026-11-28).
+    "vibe_tokens_month": 0,
     "vibe_burst": 3.0,
 }
 # Runtime marks (ISO UTC timestamps), written by the daemon.

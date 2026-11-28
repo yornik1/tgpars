@@ -106,12 +106,16 @@ def _print_status(data: dict[str, Any]) -> None:
     for stage, v in today["by_stage"].items():
         print(f"  {stage}: {v['calls']} вызовов, {v['tokens']} токенов")
     q = data["quota"]
+    vb = data.get("vibe_budget")
+    if vb and not vb["month_budget"]:
+        print(f"Vibe: без лимита, за месяц {vb['month_used']:,} токенов, "
+              f"за 5 ч {vb['window_used']:,}")
+        return
     if q:
         five = f"{q['five_hour'] * 100:.0f}%" if q["five_hour"] is not None else "?"
         week = f"{q['seven_day'] * 100:.0f}%" if q["seven_day"] is not None else "?"
         long_name = "месяц" if data.get("llm_backend") == "vibe" else "неделя"
         print(f"квота: 5 ч {five}, {long_name} {week} (снимок {q['ts']})")
-    vb = data.get("vibe_budget")
     if vb:
         print(f"бюджет Vibe: месяц {vb['month_used']:,} из {vb['month_budget']:,} токенов, "
               f"окно 5 ч {vb['window_used']:,} из {vb['window_budget']:,}")

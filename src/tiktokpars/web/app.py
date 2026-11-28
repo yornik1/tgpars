@@ -43,7 +43,7 @@ from ..db.models import (
     as_utc,
     iso_utc,
 )
-from ..distill import burn, feed, pipeline, queue, scout
+from ..distill import burn, feed, pipeline, queue, scout, vibe_quota
 from ..distill import settings as cfg
 from ..distill.notify import error_kind
 from ..distill.profile import read_profile, write_profile
@@ -218,9 +218,27 @@ def quota_json(session: Session) -> dict[str, Any] | None:
     }
 
 
-_LANE_WHY = {"rate": "лимит подписки Claude", "auth": "claude не залогинен — нужен /login",
-             "network": "нет сети"}
-_BURN_STOP_WHY = {"cap": "окно заполнено до порога", "limit": "подписка упёрлась в лимит",
+def vibe_budget_json(sessions: Any) -> dict[str, int]:
+    """Vibe tokens spent now (month, last 5 h) and our own budget for them (0 = none)."""
+    q = vibe_quota.snapshot(sessions)
+    return {k: q[k] for k in ("month_used", "month_budget", "window_used", "window_budget")}
+
+
+def _lane_why(error: str) -> str:
+    """Why a lane waits, named after the backend that refused (the text carries it)."""
+    kind, vibe = error_kind(error), "vibe" in (error or "").lower()
+    if kind == "rate":
+        if error.startswith("vibe ") and "token" in error:
+            return "свой бюджет токенов Vibe (настройка vibe_tokens_month)"
+        return "лимит Mistral Vibe" if vibe else "лимит подписки Claude"
+    if kind == "auth":
+        return "vibe не залогинен" if vibe else "claude не залогинен — нужен /login"
+    if kind == "network":
+        return "нет сети"
+    return (error or "")[:160]
+
+
+_BURN_STOP_WHY = {"cap": "окно заполнено до порога", "limit": "модель упёрлась в лимит",
                   "window": "окно сбросилось", "night": "ночь закончилась", "manual": "остановлено вручную"}
 BURN_STOP_SHOWN = timedelta(hours=1)
 
@@ -235,7 +253,7 @@ def notices_json(sessions: Any, burn_state: dict[str, Any],
     now = now or datetime.now(UTC)
     rows = []
     for p in pipeline.lane_pauses(sessions, now):
-        why = _LANE_WHY.get(error_kind(p["error"]), p["error"][:160])
+        why = _lane_why(p["error"])
         rows.append({"kind": f"lane:{p['lane']}",
                      "text": f"⏸ Полоса «{p['lane']}» ждёт до {_hm(p['until'])}: {why}."})
     with sessions() as session:
@@ -991,6 +1009,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             **worker_json(sessions), "quota": quota, "burn": burn_state,
             "llm_backend": store.settings.llm_backend,
+            "vibe_budget": (vibe_budget_json(sessions)
+                            if store.settings.llm_backend == "vibe" else None),
             "channels": channels, "running": running, "waiting": waiting, "errors": errors,
             "unprocessed": sum(c["unprocessed"] for c in channels),
             "last_discover_at": iso_utc(last),

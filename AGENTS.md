@@ -99,8 +99,12 @@ Test against a scratch DB, never the real one:
     TT_LLM_BACKEND=vibe .venv/bin/tiktokpars-pipeline status             # month/window used vs budget
     ```
     The same fields are in the web UI under «Настройки» → «Mistral Vibe». The values
-    live in the `pipeline_settings` table of `data/tiktok.db`. Defaults: 10M per month,
-    burst 3 (about 208k tokens per 5h window).
+    live in the `pipeline_settings` table of `data/tiktok.db`. **Since 2026-11-28 there is
+    no budget: `vibe_tokens_month = 0` (also the default).** The person said "no limits":
+    the only ceiling is Mistral's own allowance, which stops calls by itself (pay-as-you-go
+    is off). Do not bring a budget back unless asked. With 0 the web page and `status`
+    show tokens spent instead of window percentages, and night auto-burn has no brake
+    but the night's end. Burst 3 applies only when a budget is set.
     For sizing: on Vibe a card (distill) costs about 6–8k tokens, a web dig about
     35k. Vibe adds about 5.6k tokens of its own to every call. A Claude month here was
     about 10M tokens with burn and 2–4M without it. If the person names a monthly
@@ -115,7 +119,7 @@ Test against a scratch DB, never the real one:
   - Measured on Vibe: a card (distill, `mistral-medium-3.5`) costs 8–13k tokens and
     takes 13–35 s. A dig (`mistral-large-4` + web) costs 90–170k tokens (70–80% of
     it cached input, which the budget counts in full) and takes 1–7 min, against
-    about 26k on Claude. With the default budget one 5h window fits 1–2 digs; a call
+    about 26k on Claude. With a 10M budget one 5h window would fit 1–2 digs; a call
     that starts under budget may overshoot it. Tool stages get 2× `max_turns` plus an
     explicit step budget in the prompt, because Vibe counts every tool call as a turn;
     tool-less stages are told they have no tools (Vibe's tool discovery otherwise

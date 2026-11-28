@@ -26,6 +26,7 @@ def _call(store, model, tokens, ago):
 
 
 def test_counts_only_vibe_rows_and_this_month(store):
+    cfg.set_value(store.sessions, "vibe_tokens_month", 10_000_000)
     _call(store, "vibe:m", 1_000_000, timedelta(days=3))
     _call(store, "vibe:m", 50_000, timedelta(hours=1))
     _call(store, "sonnet", 9_000_000, timedelta(hours=1))  # Claude: not in the Vibe budget
@@ -41,6 +42,7 @@ def test_counts_only_vibe_rows_and_this_month(store):
 
 
 def test_refuses_on_full_window_then_full_month(store):
+    cfg.set_value(store.sessions, "vibe_tokens_month", 10_000_000)
     _call(store, "vibe:m", 210_000, timedelta(hours=2))
     why = vibe_quota.refusal(store.sessions, NOW)
     assert "5-hour token window" in why and error_kind(why) == "rate"
@@ -50,6 +52,7 @@ def test_refuses_on_full_window_then_full_month(store):
 
 
 def test_full_window_resets_when_it_falls_under_budget(store):
+    cfg.set_value(store.sessions, "vibe_tokens_month", 10_000_000)
     _call(store, "vibe:m", 50_000, timedelta(hours=4))  # leaves in 1 h: still 260k left
     _call(store, "vibe:m", 200_000, timedelta(hours=3))  # leaves in 2 h: under budget then
     _call(store, "vibe:m", 60_000, timedelta(hours=1))
@@ -61,7 +64,7 @@ def test_full_window_resets_when_it_falls_under_budget(store):
 
 
 def test_zero_budget_means_no_limit(store):
-    cfg.set_value(store.sessions, "vibe_tokens_month", 0)
+    assert cfg.get(store.sessions, "vibe_tokens_month") == 0  # the default: no budget
     _call(store, "vibe:m", 10**9, timedelta(hours=1))
     q = vibe_quota.snapshot(store.sessions, NOW)
     assert q["five_hour"] is None and q["seven_day"] is None
@@ -70,6 +73,7 @@ def test_zero_budget_means_no_limit(store):
 
 def test_record_writes_a_snapshot_burn_reads(store):
     from tiktokpars.distill import burn
+    cfg.set_value(store.sessions, "vibe_tokens_month", 10_000_000)
     _call(store, "vibe:m", 104_166, timedelta(hours=1))
     vibe_quota.record(store.sessions, NOW)
     snap = burn.latest_quota(store.sessions)

@@ -413,6 +413,27 @@ def test_no_speech_is_skipped(env):
     assert len(items) == 1
 
 
+def test_members_only_video_is_skipped_not_an_error(env, monkeypatch):
+    store = env.store
+    _add_video(store, "club")
+    _add_video(store, "flaky")
+
+    def closed(store_, video_id, **kwargs):
+        if video_id == "club":
+            raise RuntimeError("ERROR: [youtube] club: Join this channel to get access to "
+                               "members-only content like this video")
+        raise RuntimeError("Unable to download webpage: timed out")
+
+    monkeypatch.setattr(service, "transcribe", closed)
+    queue.enqueue(store.sessions, "club", "transcribe")
+    queue.enqueue(store.sessions, "flaky", "transcribe")
+    pipeline.run_once(store, embedder=FakeEmbedder())
+    items = _items(store)
+    assert items[("club", "transcribe")].status == "skipped"
+    assert items[("club", "transcribe")].error == "только для спонсоров канала"
+    assert items[("flaky", "transcribe")].status != "skipped"  # a network error is retried
+
+
 def test_long_text_goes_to_triage_and_useless_stops(env):
     store = env.store
     _add_video(store, "long")

@@ -354,6 +354,8 @@ def test_parse_vibe_output_takes_last_assistant_text():
 def test_vibe_good_call_parses_and_logs(fake_vibe, monkeypatch):
     store, dump = fake_vibe
     monkeypatch.setenv("FAKE_VIBE_MODE", "good")
+    from tiktokpars.distill import settings as cfg
+    cfg.set_value(store.sessions, "vibe_tokens_month", 10_000_000)
     res = llm.run_claude(store, "triage", "ПРОМПТ " * 5000, system="SYS", video_id="v1")
     assert res.ok and res.data == {"ok": True} and not res.system_error
     assert (res.input_tokens, res.output_tokens, res.cache_read) == (5620, 47, 1280)
