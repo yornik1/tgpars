@@ -65,7 +65,7 @@ def test_poc_button_builds_prototype(penv):
                      "status": "built"}]
     assert [k for k, _ in events].count("poc_ready") == 1
     # The model ran inside the prototype folder, restricted, without Bash.
-    call = json.loads(sorted(penv.dump.glob("call-*.json"))[0].read_text())  # the build, not the report
+    call = json.loads(min(penv.dump.glob("call-*.json")).read_text())  # the build, not the report
     assert call["cwd"] == result["path"]
     assert "--restricted" in call["argv"] and not any("Bash" in a for a in call["argv"])
     with store.sessions() as session:
@@ -172,3 +172,28 @@ def test_poc_report_is_stored_with_a_known_status(penv, monkeypatch):
     with store.sessions() as session:
         stored = json.loads(session.scalar(select(Analysis).where(Analysis.kind == "poc")).json)
     assert stored["report"]["answer"] == "Ответа нет: выдумано." and stored["slug"] == "x"
+
+
+def test_check_py_runs_after_build_with_vibe_logging_off(tmp_path):
+    (tmp_path / "check.py").write_text(
+        "import json, os\n"
+        "json.dump({'answer': 'Да: 3 из 3'}, open('result.json', 'w'))\n"
+        "print('vibe log', os.environ.get('VIBE_SESSION_LOGGING__ENABLED'))\n"
+        "print('key', os.environ.get('ANTHROPIC_API_KEY'))\n")
+    import os
+    os.environ["ANTHROPIC_API_KEY"] = "secret"
+    try:
+        out = pipeline.run_poc_check(tmp_path)
+    finally:
+        os.environ.pop("ANTHROPIC_API_KEY")
+    assert out["ok"] and out["has_result"]
+    assert "vibe log false" in out["output"] and "key None" in out["output"]  # no keys leak in
+    assert pipeline.run_poc_check(tmp_path / "none") is None
+
+
+def test_rebuild_message_carries_the_demo_report():
+    from tiktokpars.distill.prompts import poc_message
+    msg = poc_message({"headline": "H"}, {"poc_brief": "B"},
+                      {"status": "demo", "answer": "Ответа нет", "fake": "ответы моделей"})
+    assert msg.startswith("## ПЕРЕСБОРКА") and "ответы моделей" in msg and "check.py" in msg
+    assert not poc_message({"headline": "H"}, {}, {"status": "real"}).startswith("## ПЕРЕСБОРКА")

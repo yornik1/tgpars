@@ -28,6 +28,8 @@ import json
 import logging
 import os
 import signal
+import subprocess
+import sys
 import threading
 import time as _time
 from collections.abc import Callable, Iterator
@@ -651,6 +653,7 @@ def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
         card = json.loads(cards["distill"].json or "{}")
         dig = json.loads(cards["dig"].json or "{}") if "dig" in cards else {}
         headline = cards["distill"].headline
+        previous = json.loads(cards["poc"].json or "{}").get("report") if "poc" in cards else None
     factory = poc.Factory(pipe.store.settings)
     claim = factory.claim(item.video_id, headline, pitch=dig.get("poc_brief") or headline or "")
     claim.folder.mkdir(parents=True, exist_ok=True)
@@ -658,15 +661,18 @@ def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
     # The files on disk are the result; the closing JSON is a nice-to-have, so no
     # JSON retry (that would rebuild the whole prototype).
     res = run_claude(
-        pipe.store, "poc", poc_message(card, dig), system=POC_SYSTEM,
+        pipe.store, "poc", poc_message(card, dig, previous), system=POC_SYSTEM,
         video_id=item.video_id, cwd=str(claim.folder), expect_json=False,
     )
     if not res.ok:
         raise _llm_failed(res)
+    check = run_poc_check(claim.folder)
     files = sorted(p.name for p in claim.folder.rglob("*") if p.is_file())
     summary = extract_json(res.text or "") or {"summary": (res.text or "")[:500]}
     result = {**summary, "path": str(claim.folder), "slug": claim.slug,
               "factory_id": claim.id, "files_on_disk": files}
+    if check:
+        result["check"] = check
 
     def write(session: Session) -> None:
         _upsert_analysis(session, item.video_id, "poc", model="opus",
@@ -683,6 +689,31 @@ def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
 
 
 POC_STATUS = ("real", "partial", "demo")
+POC_CHECK_TIMEOUT_S = 600
+# What check.py may see: enough to find and use the logged-in claude/vibe CLIs, no keys.
+_CHECK_ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER")
+
+
+def run_poc_check(folder: Path) -> dict[str, Any] | None:
+    """Run the prototype's own ``check.py`` once right after the build, so it opens with a
+    real answer (``result.json``). None when there is no check.py."""
+    script = folder / "check.py"
+    if not script.is_file():
+        return None
+    env = {k: os.environ[k] for k in _CHECK_ENV_KEEP if k in os.environ}
+    env["VIBE_SESSION_LOGGING__ENABLED"] = "false"  # no Vibe journals from prototypes either
+    started = _time.monotonic()
+    try:
+        proc = subprocess.run([sys.executable, "check.py"], cwd=folder, env=env, text=True, check=False,
+                              capture_output=True, timeout=POC_CHECK_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        ok, out = proc.returncode == 0, (proc.stdout or "") + (proc.stderr or "")
+    except subprocess.TimeoutExpired as exc:
+        ok, out = False, f"{exc.stdout or ''}\nне уложился в {POC_CHECK_TIMEOUT_S // 60} минут"
+    except OSError as exc:
+        ok, out = False, f"не запустился: {exc}"
+    log.info("poc check %s: ok=%s in %.0fs", folder.name, ok, _time.monotonic() - started)
+    return {"ok": ok, "seconds": round(_time.monotonic() - started),
+            "output": out.strip()[-3000:], "has_result": (folder / "result.json").exists()}
 
 
 def make_poc_report(store: service.Store, video_id: str) -> dict[str, Any] | None:
@@ -701,7 +732,11 @@ def make_poc_report(store: service.Store, video_id: str) -> dict[str, Any] | Non
     card = json.loads(cards["distill"].json or "{}") if "distill" in cards else {}
     card.setdefault("headline", cards["distill"].headline if "distill" in cards else "")
     dig = json.loads(cards["dig"].json or "{}") if "dig" in cards else {}
-    res = run_claude(store, "poc_report", poc_report_message(card, dig, folder),
+    check = data.get("check") or {}
+    check_text = ("" if not check else
+                  f"{'успешно' if check.get('ok') else 'С ОШИБКОЙ'} за {check.get('seconds')} с; "
+                  f"вывод:\n{check.get('output', '')}")
+    res = run_claude(store, "poc_report", poc_report_message(card, dig, folder, check_text),
                      system=POC_REPORT_SYSTEM, video_id=video_id)
     report = res.data if res.ok and isinstance(res.data, dict) else None
     if not report or not report.get("answer"):

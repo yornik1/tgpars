@@ -123,6 +123,12 @@ POC_SYSTEM = """Ты собираешь маленький локальный п
 4. Ниже, свёрнуто: как проверяли, таблица или лог, настройки.
 Никаких сырых логов, имён переменных, JSON и английских служебных слов на виду.
 
+ПРОВЕРКА СРАЗУ ПОСЛЕ СБОРКИ: положи рядом `check.py` — короткий настоящий прогон без экрана
+(не больше ~10 вызовов нейросети и 5 минут; если нужен ввод человека — возьми разумный пример сам).
+Он пишет `result.json` {"answer": "ответ на вопрос 1–2 фразы, из данных", "rows": [...], "at": "время"}
+и последней строкой печатает тот же ответ. Конвейер запустит `python3 check.py` сам, а первый экран
+показывает ответ из `result.json`, если он есть. Кнопка на экране может запустить прогон ещё раз.
+
 Техника: `server.py` на чистом Python stdlib (http.server), порт из env PORT (иначе свободный от
 8000), всё лежит рядом с ним; тёмная тема, без сборки; никаких pip-зависимостей.
 `README.md` на русском: первая строка `# <title>`, затем абзац «Ответ: …», затем «Как проверяли»,
@@ -221,7 +227,8 @@ def match_message(card: dict[str, Any], look_for: str, posts: list[dict[str, Any
 
 POC_REPORT_SYSTEM = f"""Ты пишешь отчёт о прототипе для человека, который не программист и не будет читать код.
 Он нажал «собрать прототип» по видео и хочет за 10 секунд понять: что проверяли и что вышло.
-Будь честен. Сборщик не мог запускать код. Если прототип без ключа доступа к сервису подставляет
+Будь честен. Сборщик не мог запускать код; если ниже есть «Настоящий прогон check.py», это реальный
+запуск — ответ бери из него (и из result.json), а если прогон упал, так и скажи. Если прототип без ключа доступа к сервису подставляет
 выдуманные ответы (mock, dry-run, simulated, демо, синтетика, заглушка) — это «demo», и answer
 начинается со слов «Ответа нет: …». Не пересказывай обещания README как факт: суди по коду.
 {_JSON_RULE}
@@ -239,7 +246,8 @@ real — на настоящих данных без ключей; partial — �
 «выдуманные ответы», «без установки программ»."""
 
 
-def poc_report_message(card: dict[str, Any], dig: dict[str, Any], folder: Path) -> str:
+def poc_report_message(card: dict[str, Any], dig: dict[str, Any], folder: Path,
+                       check: str = "") -> str:
     """What the report model reads: the idea, the video, the README and the code itself."""
     def read(name: str, limit: int) -> str:
         try:
@@ -254,12 +262,24 @@ def poc_report_message(card: dict[str, Any], dig: dict[str, Any], folder: Path) 
         f"## Что просили собрать\n{dig.get('poc_brief', '')}\n\n"
         f"## Файлы\n{', '.join(files)}\n\n"
         f"## README.md\n{read('README.md', 5000)}\n\n"
-        f"## server.py (начало)\n{read('server.py', 7000)}"
+        f"## server.py (начало)\n{read('server.py', 7000)}\n\n"
+        + (f"## Настоящий прогон check.py после сборки\n{check}\n\n" if check else "")
+        + (f"## result.json\n{read('result.json', 3000)}" if (folder / "result.json").exists() else "")
     )
 
 
-def poc_message(card: dict[str, Any], dig: dict[str, Any]) -> str:
+def poc_message(card: dict[str, Any], dig: dict[str, Any],
+                previous: dict[str, Any] | None = None) -> str:
+    redo = ""
+    if previous and previous.get("status") in ("demo", "partial"):
+        redo = (
+            "## ПЕРЕСБОРКА\nВ этой папке уже лежит прошлая версия, и она не даёт настоящего ответа.\n"
+            f"Отчёт о ней: {previous.get('answer', '')}\nЧто выдумано: {previous.get('fake', '')}\n"
+            "Переделай так, чтобы ответ был настоящим (правила выше: нейросети через claude -p / vibe -p, "
+            "открытые страницы без ключей) и добавь check.py. Старые файлы можно переписать или удалить "
+            "ненужное.\n\n")
     return (
+        redo +
         f"## Идея\n{dig.get('poc_brief') or card.get('headline', '')}\n\n"
         f"## Контекст из видео\n{json.dumps(card, ensure_ascii=False, indent=1)}\n\n"
         f"## Что нашла раскопка\n{dig.get('verdict', '')}"
