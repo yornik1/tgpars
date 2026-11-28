@@ -109,6 +109,10 @@ def test_page_bar_links_back_to_the_video_and_the_list():
     assert 'href="https://www.tiktok.com/@a/video/1"' in bar and "Видео H" in bar
     assert 'href="/#protos/s"' in bar and 'href="/#feed"' in bar
     assert "server.py" not in bar  # run instructions are pointless on the site
+    # the page's path fixer must leave the bar's links to the site alone
+    assert bar.startswith("<div data-site")
+    from tiktokpars.web.protos import path_script
+    assert "closest('[data-site]')" in path_script("/p/s")
 
 
 def test_hide_and_return_a_prototype(tmp_path):

@@ -75,7 +75,8 @@ class _Socket:
 
 
 def path_script(prefix: str) -> str:
-    """Put ``prefix`` in front of the page's absolute same-site paths at run time."""
+    """Put ``prefix`` in front of the page's absolute same-site paths at run time.
+    Anything inside ``[data-site]`` (our bar on top) links to the site itself and is left alone."""
     p = json.dumps(prefix)
     return ("<script>(()=>{const P=" + p + ";const fix=(u)=>typeof u==='string'&&u.startsWith('/')"
             "&&!u.startsWith('//')&&!u.startsWith(P+'/')&&u!==P?P+u:u;"
@@ -85,7 +86,8 @@ def path_script(prefix: str) -> str:
             "if(window.EventSource){const E=window.EventSource;window.EventSource=function(u,o)"
             "{return new E(fix(u),o)};}"
             "const wo=window.open;window.open=(u,...r)=>wo.call(window,fix(u),...r);"
-            "const fixEl=(el)=>{for(const a of ['href','src','action']){const v=el.getAttribute&&"
+            "const fixEl=(el)=>{if(el.closest&&el.closest('[data-site]'))return;"
+            "for(const a of ['href','src','action']){const v=el.getAttribute&&"
             "el.getAttribute(a);if(v&&fix(v)!==v)el.setAttribute(a,fix(v));}};"
             "new MutationObserver((ms)=>ms.forEach((m)=>m.addedNodes.forEach((n)=>{if(n.nodeType===1)"
             "{fixEl(n);n.querySelectorAll&&n.querySelectorAll('[href],[src],[action]').forEach(fixEl);}"
@@ -155,14 +157,14 @@ def report_html(slug: str, report: dict[str, Any] | None) -> str:
     style = ("font:15px/1.45 -apple-system,system-ui,sans-serif;background:#16181c;color:#e8e8ea;"
              "border-bottom:1px solid #2c2e33;padding:12px 18px;position:relative;z-index:99999")
     if not report.get("answer"):
-        return f'<div style="{style}">{nav}</div>'
+        return f'<div data-site style="{style}">{nav}</div>'
     icon, label = STATUS_LABEL.get(report.get("status"), STATUS_LABEL["demo"])
     color = {"real": "#3ecf8e", "partial": "#e0b341"}.get(report.get("status"), "#ff8a65")
     fake = (f'<div style="margin-top:6px;color:#aab">Что выдумано и как сделать настоящим: '
             f'{_esc(report.get("fake"))}</div>') if report.get("fake") else ""
     use = (f'<div style="margin-top:6px;color:#aab">Как пользоваться: {_esc(report.get("use"))}</div>'
            if report.get("use") and not _RUN_HINT.search(report["use"]) else "")
-    return (f'<div style="{style}">{nav}'
+    return (f'<div data-site style="{style}">{nav}'
             f'<div style="margin-top:8px"><b style="color:{color}">{icon} {_esc(label)}</b></div>'
             f'<div style="margin-top:4px;color:#aab">Вопрос: {_esc(report.get("question"))}</div>'
             f'<div style="margin-top:2px;font-size:17px"><b>{_esc(report.get("answer"))}</b></div>'
