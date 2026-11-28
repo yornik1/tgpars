@@ -1779,6 +1779,10 @@ function protoHtml(r) {
         ${how ? `<ul class="small" style="margin:4px 0;padding-left:18px">${how}</ul>` : ""}${det}
         ${r.readme ? `<details><summary>README целиком</summary><pre>${esc(r.readme)}</pre></details>` : ""}
         <div class="small muted" style="margin-top:6px">папка: <code>${esc(r.folder)}</code></div></details>
+      <div class="small" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn small ghost" data-reveal="folder" data-slug="${esc(r.slug)}">📂 Папка</button>
+        <button class="btn small ghost" data-reveal="terminal" data-slug="${esc(r.slug)}">⌨️ Терминал здесь</button>
+        <button class="btn small ghost" data-copy="${esc(r.folder)}">Скопировать путь</button></div>
     </div>
     <div style="display:flex;flex-direction:column;gap:6px;align-items:stretch">
       <a class="btn ${rep.status === "demo" ? "" : "primary"}" href="${esc(r.url)}" target="_blank" rel="noopener">▶ Открыть</a>
@@ -1799,6 +1803,17 @@ $("#pr-hidedemo").onclick = () => hideProtos(prs.items.filter(PR_FILTERS[2][2]).
 $("#pr-list").onclick = async (e) => {
   const h = e.target.closest("[data-hide]");
   if (h) return hideProtos([h.dataset.hide], h.dataset.to === "1");
+  const rv = e.target.closest("[data-reveal]");
+  if (rv) {
+    try { await api(`/api/protos/${encodeURIComponent(rv.dataset.slug)}/reveal`, { method: "POST", body: JSON.stringify({ where: rv.dataset.reveal }) }); }
+    catch (err) { fail(err); }
+    return;
+  }
+  const cp = e.target.closest("[data-copy]");
+  if (cp) {
+    try { await navigator.clipboard.writeText(cp.dataset.copy); say("Путь скопирован"); } catch { say(cp.dataset.copy); }
+    return;
+  }
   const b = e.target.closest("[data-recheck]");
   if (!b) return;
   b.disabled = true;

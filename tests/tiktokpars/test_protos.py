@@ -130,3 +130,23 @@ def test_hide_and_return_a_prototype(tmp_path):
     with sessions() as s:
         assert ps.listing(s)[0]["hidden"] is False
     assert (root / "001-one" / "server.py").exists()  # hiding never touches the folder
+
+
+def test_reveal_opens_folder_or_terminal(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    from tiktokpars.web import app as webapp
+    root = tmp_path / "prototypes"
+    d = _proto(root, 1, "one", "first")
+    settings = Settings(TT_DATABASE_URL=f"sqlite:///{tmp_path / 'db.sqlite'}",
+                        TT_DATA_DIR=str(tmp_path / "data"), TT_PROTOTYPES_DIR=str(root))
+    calls = []
+    monkeypatch.setattr(webapp.subprocess, "run",
+                        lambda cmd, **k: calls.append(cmd) or sp.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(webapp, "terminal_app", lambda: "/Applications/iTerm.app")
+    client = TestClient(create_app(settings))
+    assert client.post("/api/protos/one/reveal", json={"where": "folder"}).status_code == 200
+    assert client.post("/api/protos/one/reveal", json={"where": "terminal"}).status_code == 200
+    assert calls == [["open", str(d)], ["open", "-a", "/Applications/iTerm.app", str(d)]]
+    assert client.post("/api/protos/one/reveal", json={"where": "rm -rf"}).status_code == 422
+    assert client.post("/api/protos/nope/reveal", json={"where": "folder"}).status_code == 404

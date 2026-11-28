@@ -142,9 +142,16 @@ def report_html(slug: str, report: dict[str, Any] | None) -> str:
                  f'{_esc(report.get("headline") or "открыть видео")} ↗</a>')
     else:
         video = f'по видео: {_esc(report["headline"])}' if report.get("headline") else ""
+    # location.origin + /api/...: an absolute URL, so the page's path fixer leaves it alone.
+    def reveal(where: str, text: str) -> str:
+        js = (f"fetch(location.origin+'/api/protos/{_esc(slug)}/reveal',{{method:'POST',"
+              f"headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{where:'{where}'}})}})"
+              f".then(r=>r.ok||r.text().then(t=>alert(t)));return false")
+        return f'<a href="#" onclick="{js}" style="{link}">{text}</a>'
     nav = (f'<div style="display:flex;gap:16px;justify-content:space-between;flex-wrap:wrap;color:#aab">'
            f'<span><a href="/#protos/{_esc(slug)}" style="{link}">← к прототипам</a> · '
-           f'<a href="/#feed" style="{link}">лента</a></span><span>{video}</span></div>')
+           f'<a href="/#feed" style="{link}">лента</a> · {reveal("folder", "📂 папка")} · '
+           f'{reveal("terminal", "⌨️ терминал")}</span><span>{video}</span></div>')
     style = ("font:15px/1.45 -apple-system,system-ui,sans-serif;background:#16181c;color:#e8e8ea;"
              "border-bottom:1px solid #2c2e33;padding:12px 18px;position:relative;z-index:99999")
     if not report.get("answer"):

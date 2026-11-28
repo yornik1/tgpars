@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import subprocess
 import threading
 import time
 import uuid
@@ -491,6 +492,18 @@ def _event_sender(store: Store) -> Any:
     return make_event_handler(store)
 
 
+class ProtoRevealBody(BaseModel):
+    where: Literal["folder", "terminal"] = "folder"
+
+
+TERMINAL_APPS = ("/Applications/iTerm.app", "/Applications/Ghostty.app", "/Applications/Warp.app")
+
+
+def terminal_app() -> str:
+    """The person's terminal: iTerm (or another installed one), else Terminal."""
+    return next((a for a in TERMINAL_APPS if Path(a).exists()), "Terminal")
+
+
 class ProtoHideBody(BaseModel):
     slugs: list[str]
     hidden: bool = True
@@ -532,6 +545,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def protos_list() -> dict[str, Any]:
         with store.sessions() as session:
             return {"items": protos.listing(session)}
+
+    @app.post("/api/protos/{slug}/reveal")
+    def proto_reveal(slug: str, body: ProtoRevealBody) -> dict[str, Any]:
+        """«📂 Папка» / «⌨️ Терминал»: open the prototype's folder in Finder or in a terminal
+        window there (this is the person's own Mac; no shell is exposed to the page)."""
+        folder = protos.folders().get(slug)
+        if folder is None:
+            raise HTTPException(404, f"прототипа {slug} нет")
+        cmd = ["open", str(folder)] if body.where == "folder" else ["open", "-a", terminal_app(), str(folder)]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+        if res.returncode != 0:
+            raise HTTPException(500, f"не открылось: {res.stderr.strip() or res.returncode}")
+        return {"opened": body.where, "folder": str(folder)}
 
     @app.post("/api/protos/hide")
     def protos_hide(body: ProtoHideBody) -> dict[str, Any]:
