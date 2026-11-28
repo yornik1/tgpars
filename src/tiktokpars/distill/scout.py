@@ -43,10 +43,12 @@ from ..db.models import (
     WatchedChannel,
     as_utc,
     iso_utc,
+    open_video,
 )
 from ..media import TooLongForWhisper
 from ..targets import Channel, parse_channel
 from .llm import run_claude_pressed
+from .pipeline import closed_video_reason, mark_closed
 from .profile import compact_profile
 from .prompts import CATEGORIES, DISTILL_SYSTEM, SCOUT_SYSTEM, distill_message, scout_message
 
@@ -239,7 +241,7 @@ def next_queued(store: service.Store) -> int | None:
 
 def _channel_videos(session: Session, platform: str, username: str) -> list[Video]:
     videos = list(session.scalars(select(Video).where(
-        Video.platform == platform, func.lower(Video.username) == username.lower())))
+        Video.platform == platform, func.lower(Video.username) == username.lower(), open_video())))
     far = datetime.min.replace(tzinfo=UTC)
     # Newest first: by date where known, else by position in the latest listing.
     return sorted(videos, key=lambda v: (as_utc(v.posted_at) or far,
@@ -281,6 +283,11 @@ def _card(store: service.Store, video_id: str) -> Analysis | None:
     try:
         transcript = service.transcribe(store, video_id, max_whisper_seconds=MAX_WHISPER_SECONDS)
     except TooLongForWhisper:
+        return None
+    except Exception as exc:
+        if closed_video_reason(str(exc)) is None:
+            raise
+        mark_closed(sessions, video_id)  # members-only etc.: try the channel's next video
         return None
     text = (transcript.text or "").strip()
     if not text or transcript.source.endswith("(no speech)"):
@@ -354,8 +361,9 @@ def evaluate(store: service.Store, cand_id: int, *, samples: int = SAMPLES,
             row.good_n = sum(1 for s in scores if s >= GOOD_SCORE)
             row.best_video_id = best.video_id if best else None
             row.evaluated_at = _now()
-            row.status = "done" if cards else "error"
-            row.error = None if cards else "ни одного ролика с речью среди последних"
+            # No speech in the last videos is a finding about the channel, not a failure.
+            row.status = "done"
+            row.error = None if cards else "среди последних роликов нет ни одного с речью — оценивать нечего"
             session.commit()
         return {"id": cand_id, "label": name, "cards": len(cards),
                 "avg_score": round(sum(scores) / len(scores), 1) if scores else None}

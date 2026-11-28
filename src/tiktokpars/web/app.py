@@ -42,6 +42,7 @@ from ..db.models import (
     WatchedChannel,
     as_utc,
     iso_utc,
+    open_video,
 )
 from ..distill import burn, feed, pipeline, queue, scout, vibe_quota
 from ..distill import settings as cfg
@@ -332,7 +333,7 @@ def channel_progress(session: Session) -> list[dict[str, Any]]:
     def grouped(query) -> dict[str, Any]:
         return dict(session.execute(query.group_by(Video.platform, Video.username)).all())
 
-    listed = grouped(select(chan, func.count()))
+    listed = grouped(select(chan, func.count()).where(open_video()))
     processed = grouped(
         select(chan, func.count(func.distinct(Video.video_id)))
         .join(PipelineItem, PipelineItem.video_id == Video.video_id)
@@ -350,7 +351,8 @@ def channel_progress(session: Session) -> list[dict[str, Any]]:
         .join(PipelineItem, PipelineItem.video_id == Video.video_id)
         .where(PipelineItem.status.in_(("queued", "running"))))
     unprocessed = grouped(
-        select(chan, func.count()).where(Video.video_id.not_in(select(PipelineItem.video_id))))
+        select(chan, func.count()).where(Video.video_id.not_in(select(PipelineItem.video_id)),
+                                         open_video()))
     out = []
     for w in rows:
         k = _key(w.platform, w.username)

@@ -140,6 +140,15 @@ Test against a scratch DB, never the real one:
   («Разведка») go through `llm.run_claude_pressed` (retries for ~18 min, stops on
   auth/billing). Telegram also gets a pressed dig of any video age and a pressed
   dig/prototype that finally failed; an undelivered message is retried and unmarked.
+- **Closed videos are never offered** (members-only, paid, private: the person does not
+  buy channel memberships). yt-dlp listings mark them with `availability`
+  (`subscriber_only`, …); `fetch_account` drops them, and `videos.availability` (filled
+  from old snapshots on startup, or set when a download says members-only) hides the
+  rest via `db.models.open_video()` in lists, backlog, burn and «Разведка».
+- Prototypes run in their own lane `poc` with `LANE_WORKERS["poc"] = 3` parallel workers
+  (the preset is `opus` = `mistral-large-4` on Vibe, not Sonnet); web checks keep the
+  `opus` lane. Restarting the daemon kills running items (they restart from the queue):
+  wait for an idle moment when you can.
 - `dig_frames` (reading frames from the video) is skipped on Vibe: its `read_file` gives
   the model JPEGs as text, which cost 910k tokens for nothing on 2026-11-28.
 - `claimcheck` maps roles to `provider:model` in `src/claimcheck/config.toml`. The providers

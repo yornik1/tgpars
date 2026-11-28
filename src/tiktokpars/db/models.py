@@ -37,6 +37,15 @@ def as_utc(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+# yt-dlp ``availability`` values of videos we cannot watch without paying or logging in.
+CLOSED_AVAILABILITY = frozenset({"subscriber_only", "premium_only", "needs_auth", "private"})
+
+
+def open_video():
+    """SQL condition: the video is public (not members-only/paid/private)."""
+    return Video.availability.is_(None)
+
+
 def iso_utc(value: datetime | None) -> str | None:
     value = as_utc(value)
     return value.isoformat() if value is not None else None
@@ -110,6 +119,9 @@ class Video(Base):
     # Position in the channel's latest listing (0 = newest). YouTube's fast
     # listing has no dates, so this is what keeps those videos in order.
     channel_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Set when the video is closed to us (members-only, paid, private): never offered,
+    # listed or queued anywhere. None = an ordinary public video.
+    availability: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     # Latest known counters (from whichever backend reported most recently).
     views: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

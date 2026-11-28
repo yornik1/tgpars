@@ -784,3 +784,21 @@ def test_youtube_order_puts_stale_indexes_after_the_latest_listing(env):
         session.commit()
     assert pipeline.queue_more(store, wc_id, 3) == 3
     assert sorted(vid for vid, _ in _items(store)) == ["n0", "n1", "n2"]
+
+
+def test_closed_video_is_hidden_from_lists_and_backlog(env):
+    store = env.store
+    _add_video(store, "pub")
+    _add_video(store, "club")
+    with store.sessions() as session:
+        session.get(Video, "club").availability = "subscriber_only"
+        session.commit()
+    assert [v.video_id for v in service.list_videos(store)] == ["pub"]
+    wc_id = _watch(store, backlog_n=5)
+    pipeline.queue_new_videos(store, wc_id, backlog=True)
+    assert ("club", "transcribe") not in _items(store)
+
+
+def test_prototypes_have_their_own_parallel_lane():
+    assert pipeline.STAGE_LANE["poc"] == "poc" and pipeline.STAGE_LANE["dig"] == "opus"
+    assert pipeline.LANE_WORKERS["poc"] >= 2

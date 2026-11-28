@@ -44,6 +44,7 @@ from ..db.models import (
     Video,
     WatchedChannel,
     as_utc,
+    open_video,
 )
 from ..targets import Channel
 from . import queue
@@ -257,7 +258,7 @@ def _unprocessed():
         select(Video.video_id)
         .join(WatchedChannel, (WatchedChannel.platform == Video.platform)
               & (WatchedChannel.username == Video.username))
-        .where(Video.video_id.not_in(known))
+        .where(Video.video_id.not_in(known), open_video())
     )
 
 

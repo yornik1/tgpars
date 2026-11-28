@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from .backends import fetch
 from .backends.ytdlp_backend import ListingError
 from .config import Settings
-from .db.models import Analysis, Feedback, PipelineItem, Video, WatchedChannel
+from .db.models import Analysis, Feedback, PipelineItem, Video, WatchedChannel, open_video
 from .db.session import create_db_engine, init_db, make_session_factory
 from .media import Transcript, download_video, get_transcript, video_info
 from .records import AccountRecord, channel_of_ytdlp_video, video_from_ytdlp
@@ -228,7 +228,7 @@ def download(store: Store, video_id_or_url: str) -> str:
 
 
 def list_videos(store: Store, platform: str | None = None, username: str | None = None):
-    query = select(Video)
+    query = select(Video).where(open_video())
     if platform:
         query = query.where(Video.platform == platform)
     if username:

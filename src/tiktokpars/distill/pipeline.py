@@ -48,6 +48,7 @@ from ..db.models import (
     Video,
     WatchedChannel,
     as_utc,
+    open_video,
 )
 from ..media import TooLongForWhisper
 from ..targets import Channel
@@ -73,8 +74,13 @@ log = logging.getLogger("tiktokpars.distill.pipeline")
 LANES: dict[str, tuple[str, ...]] = {
     "whisper": ("transcribe",),
     "fast": ("triage", "distill"),
-    "opus": ("dig", "poc"),
+    "opus": ("dig",),
+    # Prototypes have their own lane with several workers: one takes 3–10 min, and a
+    # 🧪 press must not wait behind web checks or other prototypes. The factory's claim
+    # keeps two workers off the same video.
+    "poc": ("poc",),
 }
+LANE_WORKERS = {"poc": 3}
 STAGE_LANE = {stage: lane for lane, stages in LANES.items() for stage in stages}
 ORDER = ("transcribe", "triage", "distill", "dig", "poc")
 
@@ -293,7 +299,8 @@ def _category(value: Any) -> str:
 
 def _channel_videos(session: Session, wc: WatchedChannel) -> list[Video]:
     videos = list(session.scalars(
-        select(Video).where(Video.platform == wc.platform, Video.username == wc.username)
+        select(Video).where(Video.platform == wc.platform, Video.username == wc.username,
+                            open_video())
     ))
     # Newest first: YouTube's fast listing has no dates, its channel order is reliable --
     # but only within one listing. Later listings take just the newest few videos, so the
@@ -451,6 +458,15 @@ def closed_video_reason(error: str) -> str | None:
     return None
 
 
+def mark_closed(sessions: Any, video_id: str) -> None:
+    """Hide a video we cannot watch from every list (see ``open_video``)."""
+    with sessions() as session:
+        video = session.get(Video, video_id)
+        if video is not None and video.availability is None:
+            video.availability = "closed"
+            session.commit()
+
+
 @register("transcribe")
 def handle_transcribe(pipe: Pipeline, item: PipelineItem) -> None:
     sessions = pipe.store.sessions
@@ -464,6 +480,7 @@ def handle_transcribe(pipe: Pipeline, item: PipelineItem) -> None:
         reason = closed_video_reason(str(exc))
         if reason is None:
             raise
+        mark_closed(sessions, item.video_id)
         _complete(sessions, item, status="skipped", error=reason)
         return
     text = (transcript.text or "").strip()
@@ -815,8 +832,9 @@ class Pipeline:
 
     def start_threads(self) -> list[threading.Thread]:
         threads = [threading.Thread(target=self.heartbeat_loop, name="heartbeat", daemon=True)]
-        threads += [threading.Thread(target=self.lane_loop, args=(lane,), name=f"lane-{lane}",
-                                     daemon=True) for lane in LANES]
+        threads += [threading.Thread(target=self.lane_loop, args=(lane,),
+                                     name=f"lane-{lane}" + (f"-{n + 1}" if n else ""), daemon=True)
+                    for lane in LANES for n in range(LANE_WORKERS.get(lane, 1))]
         for t in threads:
             t.start()
         return threads

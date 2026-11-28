@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Settings
+from ..db.models import CLOSED_AVAILABILITY
 from ..records import AccountRecord, VideoRecord, account_from_ytdlp, video_from_ytdlp
 from ..targets import Channel, parse_channel
 
@@ -186,6 +187,11 @@ def fetch_account(
             raise ListingError(listing_error(channel, logger.last_error))
 
         entries = [e for e in playlist.get("entries") or [] if e]
+        closed = [e for e in entries if e.get("availability") in CLOSED_AVAILABILITY]
+        if closed:  # members-only / paid / private: we never offer what cannot be watched
+            log.info("%s: %d closed videos left out (%s)", channel.label, len(closed),
+                     ", ".join(sorted({str(e.get("availability")) for e in closed})))
+            entries = [e for e in entries if e.get("availability") not in CLOSED_AVAILABILITY]
         videos: list[VideoRecord] = []
         for entry in entries:
             rec = video_from_ytdlp(entry, channel)

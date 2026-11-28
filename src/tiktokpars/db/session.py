@@ -52,6 +52,17 @@ def init_db(engine: Engine) -> None:
             cols = {r[1] for r in conn.execute(text("PRAGMA table_info(pipeline_items)"))}
             if "prev_status" not in cols:
                 conn.execute(text("ALTER TABLE pipeline_items ADD COLUMN prev_status VARCHAR(16)"))
+            cols = {r[1] for r in conn.execute(text("PRAGMA table_info(videos)"))}
+            if "availability" not in cols:
+                conn.execute(text("ALTER TABLE videos ADD COLUMN availability VARCHAR(32)"))
+                # Videos listed before the column existed: their snapshots kept yt-dlp's
+                # «availability» (members-only YouTube videos were offered and failed).
+                for value in ("subscriber_only", "premium_only", "needs_auth"):
+                    conn.execute(text(
+                        "UPDATE videos SET availability = :v WHERE video_id IN (SELECT video_id "
+                        "FROM video_snapshots WHERE raw_json LIKE :a OR raw_json LIKE :b)"),
+                        {"v": value, "a": f'%"availability": "{value}"%',
+                         "b": f'%"availability":"{value}"%'})
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:

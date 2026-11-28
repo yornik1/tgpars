@@ -93,3 +93,14 @@ def test_other_errors_pass_through_unchanged():
 def test_youtube_listing_bot_check_uses_the_same_hint():
     msg = ytdlp_backend.listing_error(Channel("youtube", "somechannel"), YT_BOT)
     assert ytdlp_backend.YOUTUBE_BOT_HINT in msg and "not a bot" in msg
+
+
+def test_members_only_videos_are_left_out_of_the_listing(fake, tmp_path):
+    fake.script = [{"id": "x", "entries": [
+        {"id": "pub", "uploader": "c"},
+        {"id": "club", "uploader": "c", "availability": "subscriber_only"},
+        {"id": "paid", "uploader": "c", "availability": "premium_only"},
+    ]}]
+    _, videos = ytdlp_backend.fetch_account(
+        Settings(TT_DATA_DIR=str(tmp_path)), Channel("youtube", "c"), limit=3)
+    assert [v.video_id for v in videos] == ["pub"]

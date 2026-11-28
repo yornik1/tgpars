@@ -302,7 +302,7 @@ dialog.wide { max-width: 980px; }
 <!-- ===== РАЗВЕДКА ===== -->
 <section id="tab-scout" hidden>
   <div class="panel sc-intro">Поиск каналов, которых нет в ленте. Кандидаты ищутся через веб-поиск по tiktok.com по темам ниже,
-    у каждого берутся последние видео и по 3 свежим делаются пробные карточки тем же разбором, что в ленте (Sonnet, без Opus).
+    у каждого берутся последние видео и по 3 свежим делаются пробные карточки тем же разбором, что в ленте (без проверки в вебе).
     Пробные карточки в ленту не попадают. Оценка канала = средняя оценка карточек; рядом сравнение с вашими каналами.</div>
   <form class="sc-tools" id="sc-find-form">
     <input type="text" id="sc-topics" placeholder="Темы через «;» — пусто = темы из профиля и лучших карточек">
@@ -378,10 +378,10 @@ dialog.wide { max-width: 980px; }
       <div class="panel box" style="margin-top:12px">
         <h3>Что приходит в Telegram</h3>
         <ul class="small" style="margin:0;padding-left:18px">
-          <li>окно подписки заполнено на 70% и 90%, неделя — на 80%</li>
-          <li>готова проверка в вебе или прототип</li>
-          <li>обработка упала или упёрлась в дневной лимит</li>
-          <li>«Потратить остаток» начато и закончено</li>
+          <li>готова проверка в вебе свежего видео (возраст — настройка выше) или любого видео, где ты нажал ⭐/🧪</li>
+          <li>прототип готов — с командой запуска</li>
+          <li>нажатая проверка или прототип не получились даже после всех повторов</li>
+          <li>конвейер встал: модель не залогинена или подписка не работает (раз в день)</li>
         </ul>
         <div class="small" style="margin-top:6px">Бот и чат берутся из <code>TG_BOT_TOKEN</code> и <code>TG_ALERT_CHAT_ID</code> в <code>.env</code>.</div>
       </div>
@@ -526,6 +526,9 @@ $("#dlg-copy").onclick = async () => {
 // Everything from the models or the person goes through esc(); links only http(s).
 const STAGE = { transcribe: "текст", triage: "отбор", distill: "разбор", dig: "проверка в вебе", poc: "прототип" };
 const STAGE_TITLE = { transcribe: "Текст видео", triage: "Отбор", distill: "Разбор", dig: "Проверка в вебе", poc: "Прототип" };
+// Inner steps that show up only in the token tables («Статистика»).
+const STEP_TITLE = { ...STAGE_TITLE, dig_frames: "Проверка: кадры видео", dig_match: "Проверка: пост автора в Telegram",
+  scout: "Разведка: поиск каналов", scout_card: "Разведка: пробная карточка" };
 const DOING = { transcribe: "достаю текст", triage: "отбираю", distill: "разбираю", dig: "проверяю в вебе", poc: "собираю прототип" };
 const STATUS = { queued: "ждёт", running: "идёт", done: "готово", error: "ошибка", removed: "убрано", skipped: "пропущено" };
 const SKIP = {
@@ -1561,7 +1564,7 @@ async function loadUsage() {
   const mx = (list) => Math.max(1, ...list.map((r) => r.tokens));
   const dayName = (d) => new Date(d + "T12:00").toLocaleDateString("ru-RU", { day: "numeric", month: "short", weekday: "short" });
   $("#u-day").innerHTML = table(u.by_day, [["day", "день", (v) => esc(dayName(v))], ["calls", "обращений", null, "num"], ["tokens", "токенов", (v) => esc(num(v)), "num"], ["tokens", "", bar(mx(u.by_day)), "bar"]]);
-  $("#u-stage").innerHTML = table(u.by_stage, [["stage", "этап", (v) => esc(STAGE_TITLE[v] || v)], ["calls", "обращений", null, "num"], ["tokens", "токенов", (v) => esc(num(v)), "num"], ["tokens", "", bar(mx(u.by_stage)), "bar"]]);
+  $("#u-stage").innerHTML = table(u.by_stage, [["stage", "этап", (v) => esc(STEP_TITLE[v] || v)], ["calls", "обращений", null, "num"], ["tokens", "токенов", (v) => esc(num(v)), "num"], ["tokens", "", bar(mx(u.by_stage)), "bar"]]);
   $("#u-model").innerHTML = table(u.by_model, [["model", "модель"], ["calls", "обращений", null, "num"], ["tokens", "токенов", (v) => esc(num(v)), "num"], ["cost_usd", "$ справочно", (v) => esc(usd(v)), "num"]]);
   $("#u-channel").innerHTML = table([...u.by_channel].sort((a, b) => b.cards_per_100k - a.cards_per_100k || b.tokens - a.tokens), [["channel", "канал", (v) => esc(String(v).replace(/^(tiktok|youtube):/, ""))], ["tokens", "токенов", (v) => esc(num(v)), "num"],
     ["useful_cards", "карточек", null, "num"], ["cards_per_100k", "на 100 тыс. токенов", null, "num"]]);
@@ -1578,9 +1581,9 @@ const SETTINGS = [
   ["discover_every_min", "Проверять каналы на новые видео раз в N минут", "не чаще раза в 10 минут — риск бана TikTok", "10"],
   ["notify_max_age_days", "В Telegram — раскопки видео не старше, дней", "старые остаются только на сайте; 0 = любые", "1"],
   ["Сколько тратить в сутки"],
-  ["limit_distill", "Разборов видео (Sonnet)", "≈3 тыс. токенов на видео; 0 = без лимита", "1"],
-  ["limit_dig", "Проверок в вебе (Opus)", "0 = без лимита", "1"],
-  ["limit_poc", "Прототипов (Opus)", "0 = без лимита", "1"],
+  ["limit_distill", "Разборов видео", "≈8–13 тыс. токенов на видео на Vibe; 0 = без лимита; нажатое не ограничивается", "1"],
+  ["limit_dig", "Проверок в вебе", "≈100–170 тыс. токенов каждая на Vibe; 0 = без лимита; нажатое не ограничивается", "1"],
+  ["limit_poc", "Прототипов", "0 = без лимита; 🧪 по кнопке не ограничивается", "1"],
   ["🔥 Потратить остаток"],
   ["burn_dig_min_score", "Проверять в вебе карточки от оценки", "чтобы не тратить Opus на слабое", "0.5"],
   ["burn_cap", "Остановиться, когда окно заполнено на", "доля: 0.9 = 90%, 1 = до конца", "0.05"],
@@ -1679,7 +1682,7 @@ function scRow(c, base) {
     ${c.last_post_at && Date.now() - new Date(c.last_post_at) > 45 * 864e5 ? '<div class="small" style="color:var(--warn)">давно не публикует: новинок отсюда не будет</div>' : ""}
     ${c.status === "done" ? scCompare(c, base) : ""}
     ${c.why ? `<div class="sc-why">${esc(c.why)}</div>` : ""}
-    ${c.error ? `<div class="small" style="color:var(--bad)">${esc(c.error)}</div>` : ""}
+    ${c.error ? `<div class="small" style="color:${c.status === "error" ? "var(--bad)" : "var(--muted)"}">${esc(c.error)}</div>` : ""}
     ${c.samples.map(scSample).join("")}
     <div class="sc-acts">${acts.join("")}</div></div></div>`;
 }
