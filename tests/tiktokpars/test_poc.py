@@ -65,11 +65,12 @@ def test_poc_button_builds_prototype(penv):
                      "status": "built"}]
     assert [k for k, _ in events].count("poc_ready") == 1
     # The model ran inside the prototype folder, restricted, without Bash.
-    call = json.loads(max(penv.dump.glob("call-*.json")).read_text())
+    call = json.loads(sorted(penv.dump.glob("call-*.json"))[0].read_text())  # the build, not the report
     assert call["cwd"] == result["path"]
     assert "--restricted" in call["argv"] and not any("Bash" in a for a in call["argv"])
     with store.sessions() as session:
-        assert [c.stage for c in session.scalars(select(LLMCall))] == ["poc"]
+        # the build, then the plain-language report on it
+        assert [c.stage for c in session.scalars(select(LLMCall))] == ["poc", "poc_report"]
 
 
 def test_pause_skips_only_prototypes_nobody_pressed(penv):
@@ -149,3 +150,25 @@ def test_poc_argv_never_has_bash():
 def test_slugify():
     assert poc.slugify("Cursor + MCP: агент за вечер", "7428123456") == "cursor-mcp-123456"
     assert poc.slugify("Только русский текст", "abc") == "idea-abc"
+
+
+def test_poc_report_is_stored_with_a_known_status(penv, monkeypatch):
+    store = penv.store
+    _add_video(store, "v123456")
+    _card_and_dig(store, "v123456")
+    folder = store.settings.prototypes_dir
+    from pathlib import Path
+    d = Path(folder) / "001-x"
+    d.mkdir(parents=True)
+    (d / "README.md").write_text("# X\n\nДемо.")
+    with store.sessions() as session:
+        session.add(Analysis(video_id="v123456", kind="poc", json=json.dumps({"path": str(d), "slug": "x"})))
+        session.commit()
+    from tiktokpars.distill.llm import LLMResult
+    monkeypatch.setattr(pipeline, "run_claude", lambda *a, **k: LLMResult(ok=True, data={
+        "question": "Правда ли?", "status": "weird", "answer": "Ответа нет: выдумано.", "how": ["a", ""]}))
+    rep = pipeline.make_poc_report(store, "v123456")
+    assert rep["status"] == "demo" and rep["how"] == ["a"]
+    with store.sessions() as session:
+        stored = json.loads(session.scalar(select(Analysis).where(Analysis.kind == "poc")).json)
+    assert stored["report"]["answer"] == "Ответа нет: выдумано." and stored["slug"] == "x"

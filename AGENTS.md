@@ -151,7 +151,14 @@ Test against a scratch DB, never the real one:
   once, in-memory socket, `Host`/`PORT` set to the site's, absolute paths in its page
   prefixed). No extra ports, no background servers. Telegram links to
   `http://127.0.0.1:8765/#protos/<slug>`; never put `cd … && python3 server.py` anywhere.
-  The PoC prompt asks for `title`/`result`/`try` in plain words.
+  The PoC prompt asks for `title`/`question`/`result`/`try` in plain words and a first screen
+  of «question → answer → one button», real data only (models through the logged-in
+  `claude -p` / `vibe -p`, public pages without keys), demo data labelled as demo.
+- After every build `make_poc_report` (stage `poc_report`, reads README + code) writes an
+  honest report into the «poc» analysis: question, status `real|partial|demo`, answer,
+  how, what is real, what is made up. It leads the «Прототипы» card, the bar on top of
+  `/p/<slug>/` and the Telegram message. A demo must say «Ответа нет: …», never pass
+  made-up numbers off as a result (the person's rule, 2026-11-28).
 - Prototypes run in their own lane `poc` with `LANE_WORKERS["poc"] = 3` parallel workers
   (the preset is `opus` = `mistral-large-4` on Vibe, not Sonnet); web checks keep the
   `opus` lane. Restarting the daemon kills running items (they restart from the queue):

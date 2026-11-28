@@ -174,8 +174,10 @@ def test_poc_message_links_the_site_and_has_no_shell_command(sent):
     n, box = sent
     n.handle("poc_ready", video_id="p1", headline="Видео про TTS", path="/x/046-tts-1",
              slug="tts-1", title="Сравнение цен двух TTS", result="Загрузите голос и увидите цену.",
-             now=NOW)
+             report={"status": "demo", "question": "Fish дешевле в 6 раз?",
+                     "answer": "Ответа нет: без ключа цены выдуманы."}, now=NOW)
     text = box[0]
-    assert text.startswith("🧪 Готов прототип: Сравнение цен двух TTS")
+    assert text.startswith("🧪 Прототип: Сравнение цен двух TTS — ⚠️ демо")
+    assert text.index("Вопрос: Fish") < text.index("Ответ: Ответа нет") < text.index("Открыть:")
     assert "http://127.0.0.1:8765/#protos/tts-1" in text
     assert "cd " not in text and "python3" not in text

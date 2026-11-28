@@ -214,8 +214,12 @@ dialog.wide { max-width: 980px; }
 .pr-row.hl { outline: 2px solid var(--accent, #6aa1ff); }
 .pr-row .th { width: 72px; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 6px; background: var(--panel2); }
 .pr-title { font-size: 17px; font-weight: 600; line-height: 1.3; }
-.pr-result { margin: 4px 0 6px; line-height: 1.45; }
+.pr-result { margin: 2px 0 6px; line-height: 1.45; }
 .pr-from { color: var(--muted); font-size: 13px; }
+.pr-st { font-size: 13px; font-weight: 600; margin-top: 4px; } .pr-st.ok { color: var(--good); }
+.pr-st.warn { color: var(--warn, #e0b341); } .pr-st.bad { color: var(--bad, #ff8a65); }
+.pr-q { color: var(--muted); margin-top: 6px; }
+.pr-result { font-size: 16px; font-weight: 600; }
 .pr-row pre { white-space: pre-wrap; font: inherit; font-size: 13px; color: var(--muted); margin: 6px 0 0; }
 @media (max-width: 640px) { .pr-row { grid-template-columns: 1fr; } .pr-row .th { display: none; } }
 .sc-row { display: grid; grid-template-columns: 196px 1fr; gap: 14px; padding: 12px 14px; margin-bottom: 10px; }
@@ -917,7 +921,9 @@ function pocHtml(c) {
   // Opened on this site (/p/<slug>/), never as a shell command.
   const slug = poc.slug;
   return `<div class="poc"><b>🧪 Прототип готов</b>
-    ${poc.result || poc.summary ? `<div>${esc(poc.result || poc.summary)}</div>` : ""}
+    ${poc.report ? `<div class="pr-st ${PR_STATUS[poc.report.status]?.[2] || "bad"}">${esc((PR_STATUS[poc.report.status] || PR_STATUS.demo).slice(0, 2).join(" "))}</div>` : ""}
+    ${poc.report?.question ? `<div class="small muted">Вопрос: ${esc(poc.report.question)}</div>` : ""}
+    ${poc.report?.answer || poc.result || poc.summary ? `<div>${esc(poc.report?.answer || poc.result || poc.summary)}</div>` : ""}
     ${slug ? `<div style="margin-top:6px"><a class="btn small primary" href="/p/${esc(encodeURIComponent(slug))}/" target="_blank" rel="noopener">▶ Открыть</a>
       <a class="btn small ghost" href="#protos/${esc(encodeURIComponent(slug))}">все прототипы</a></div>` : ""}</div>`;
 }
@@ -1737,21 +1743,31 @@ async function loadProtos() {
     if (el) { el.classList.add("hl"); el.scrollIntoView({ block: "center" }); }
   }
 }
+const PR_STATUS = { real: ["✅", "Работает на настоящих данных", "ok"], partial: ["◐", "Частично настоящее", "warn"],
+  demo: ["⚠️", "Демо: данные выдуманы, ответа нет", "bad"] };
+// Order: what we wanted to know → what came out (real or demo) → open → how → details.
 function protoHtml(r) {
+  const rep = r.report || {};
+  const st = PR_STATUS[rep.status];
   const from = r.headline ? `по видео${r.username ? " @" + esc(r.username) : ""}: ${r.video_url && safeUrl(r.video_url) ? link(r.video_url, r.headline) : esc(r.headline)}` : "";
-  const det = [r.try ? `<b>С чего начать:</b> ${esc(r.try)}` : "", r.summary ? `<b>Что внутри:</b> ${esc(r.summary)}` : "",
-    r.next ? `<b>Чего не хватает:</b> ${esc(r.next)}` : ""].filter(Boolean).map((x) => `<div class="small" style="margin-top:4px">${x}</div>`).join("");
+  const how = (rep.how || []).map((x) => `<li>${esc(x)}</li>`).join("");
+  const det = [rep.real ? `<b>Настоящее:</b> ${esc(rep.real)}` : "", rep.fake ? `<b>Выдумано и как сделать настоящим:</b> ${esc(rep.fake)}` : "",
+    rep.use || r.try ? `<b>Как пользоваться:</b> ${esc(rep.use || r.try)}` : "", r.next ? `<b>Чего не хватает:</b> ${esc(r.next)}` : ""]
+    .filter(Boolean).map((x) => `<div class="small" style="margin-top:4px">${x}</div>`).join("");
   return `<div class="panel pr-row" id="pr-${esc(r.slug)}">
     ${r.video_id ? `<img class="th" loading="lazy" src="/files/thumb/${encodeURIComponent(r.video_id)}" alt="" onerror="this.style.visibility='hidden'">` : "<div></div>"}
     <div style="min-width:0">
       <div class="pr-title">${esc(r.title)}</div>
-      ${r.result ? `<div class="pr-result">${esc(r.result)}</div>` : ""}
+      ${st ? `<div class="pr-st ${st[2]}">${st[0]} ${esc(st[1])}</div>` : ""}
+      ${rep.question ? `<div class="pr-q">Вопрос: ${esc(rep.question)}</div>` : ""}
+      <div class="pr-result">${esc(rep.answer || r.result)}</div>
       <div class="pr-from">${from}${from && r.created_at ? " · " : ""}${r.created_at ? esc(when(r.created_at)) : ""}</div>
-      <details><summary>Подробнее</summary>${det}
+      <details><summary>Как делали и подробности</summary>
+        ${how ? `<ul class="small" style="margin:4px 0;padding-left:18px">${how}</ul>` : ""}${det}
         ${r.readme ? `<details><summary>README целиком</summary><pre>${esc(r.readme)}</pre></details>` : ""}
         <div class="small muted" style="margin-top:6px">папка: <code>${esc(r.folder)}</code></div></details>
     </div>
-    <a class="btn primary" href="${esc(r.url)}" target="_blank" rel="noopener">▶ Открыть</a></div>`;
+    <a class="btn ${rep.status === "demo" ? "" : "primary"}" href="${esc(r.url)}" target="_blank" rel="noopener">▶ Открыть</a></div>`;
 }
 loaders.protos = loadProtos;
 $("#sc-find-form").onsubmit = async (e) => {

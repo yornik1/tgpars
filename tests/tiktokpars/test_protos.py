@@ -89,3 +89,13 @@ def test_rewrite_keeps_external_links():
 def test_listing_without_prototypes_dir(tmp_path):
     assert ProtoServer(tmp_path / "none").folders() == {}
     assert json.dumps([])  # nothing to list, nothing to crash
+
+
+def test_prototype_page_starts_with_its_report():
+    from tiktokpars.web.protos import with_report
+    page = with_report("<html><body><h1>tool</h1></body></html>", "s",
+                       {"status": "demo", "question": "Правда ли X?", "answer": "Ответа нет: нужен ключ.",
+                        "fake": "ответы моделей выдуманы"})
+    bar = page[:page.index("<h1>")]
+    assert "Демо: данные выдуманы" in bar and "Правда ли X?" in bar and "Ответа нет" in bar
+    assert 'href="/#protos/s"' in bar

@@ -514,7 +514,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
         return await call_next(request)
     app.state.store, app.state.jobs = store, jobs
-    protos = ProtoServer(Path(settings.prototypes_dir))
+    protos = ProtoServer(Path(settings.prototypes_dir), store.sessions)
 
     # --- «Прототипы»: listed here, opened on this same port under /p/<slug>/ ----------
 

@@ -61,11 +61,13 @@ from .prompts import (
     CATEGORIES,
     DIG_SYSTEM,
     DISTILL_SYSTEM,
+    POC_REPORT_SYSTEM,
     POC_SYSTEM,
     TRIAGE_SYSTEM,
     dig_message,
     distill_message,
     poc_message,
+    poc_report_message,
     triage_message,
 )
 
@@ -673,9 +675,55 @@ def handle_poc(pipe: Pipeline, item: PipelineItem) -> None:
     if _complete(sessions, item, write):
         factory.mark(claim.slug, "built" if files else "parked")
         title, what, _ = poc.readme_bits(claim.folder)
+        report = make_poc_report(pipe.store, item.video_id) or {}
         pipe.emit("poc_ready", video_id=item.video_id, headline=headline, path=str(claim.folder),
                   slug=claim.slug, title=summary.get("title") or title,
-                  result=summary.get("result") or what or summary.get("summary") or "")
+                  result=summary.get("result") or what or summary.get("summary") or "",
+                  report=report)
+
+
+POC_STATUS = ("real", "partial", "demo")
+
+
+def make_poc_report(store: service.Store, video_id: str) -> dict[str, Any] | None:
+    """An honest plain-language report on a built prototype (question, answer, real or demo),
+    stored in its «poc» analysis as ``report``. None when it could not be written."""
+    sessions = store.sessions
+    with sessions() as session:
+        cards = {a.kind: a for a in session.scalars(
+            select(Analysis).where(Analysis.video_id == video_id))}
+    if "poc" not in cards:
+        return None
+    data = json.loads(cards["poc"].json or "{}")
+    folder = Path(data.get("path") or "")
+    if not (folder / "README.md").exists() and not (folder / "server.py").exists():
+        return None
+    card = json.loads(cards["distill"].json or "{}") if "distill" in cards else {}
+    card.setdefault("headline", cards["distill"].headline if "distill" in cards else "")
+    dig = json.loads(cards["dig"].json or "{}") if "dig" in cards else {}
+    res = run_claude(store, "poc_report", poc_report_message(card, dig, folder),
+                     system=POC_REPORT_SYSTEM, video_id=video_id)
+    report = res.data if res.ok and isinstance(res.data, dict) else None
+    if not report or not report.get("answer"):
+        log.warning("poc report %s failed: %s", video_id, res.error)
+        return None
+    report = {
+        "question": str(report.get("question") or "")[:300],
+        "status": report.get("status") if report.get("status") in POC_STATUS else "demo",
+        "answer": str(report.get("answer") or "")[:500],
+        "how": [str(x)[:200] for x in (report.get("how") or []) if x][:5],
+        "real": str(report.get("real") or "")[:300],
+        "fake": str(report.get("fake") or "")[:400],
+        "use": str(report.get("use") or "")[:300],
+    }
+    with sessions() as session:
+        row = session.scalar(select(Analysis).where(Analysis.video_id == video_id,
+                                                    Analysis.kind == "poc"))
+        stored = json.loads(row.json or "{}")
+        stored["report"] = report
+        row.json = json.dumps(stored, ensure_ascii=False)
+        session.commit()
+    return report
 
 
 # --- the runner ---------------------------------------------------------------------

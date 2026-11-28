@@ -166,7 +166,12 @@ class Notifications:
         if kind == "poc_ready":
             # What it does first, then one link that opens it on the site, then the video.
             title = data.get("title") or data.get("headline") or "прототип"
-            parts = (f"🧪 Готов прототип: {title}", data.get("result") or "",
+            report = data.get("report") or {}
+            label = {"real": "✅ работает на настоящих данных", "partial": "◐ частично настоящее",
+                     "demo": "⚠️ демо: данные выдуманы"}.get(report.get("status"), "")
+            parts = (f"🧪 Прототип: {title}" + (f" — {label}" if label else ""),
+                     f"Вопрос: {report['question']}" if report.get("question") else "",
+                     f"Ответ: {report['answer']}" if report.get("answer") else data.get("result") or "",
                      f"Открыть: {SITE_URL}/#protos/{data.get('slug', '')}",
                      f"по видео: «{data['headline']}»" if data.get("headline") else "")
             return self._once(f"poc:{data.get('video_id', '?')}", "\n\n".join(p for p in parts if p))

@@ -64,6 +64,8 @@ STAGES: dict[str, StagePreset] = {
     # «Разведка»: find channels by web search; trial cards use the distill prompt.
     "scout": StagePreset("sonnet", ("WebSearch",), 14, False, 900),
     "scout_card": StagePreset("sonnet", (), None, False, 300),
+    # «Прототипы»: an honest plain-language report on a built prototype (reads its code).
+    "poc_report": StagePreset("sonnet", (), None, False, 300),
 }
 
 

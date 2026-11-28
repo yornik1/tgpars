@@ -118,11 +118,48 @@ def parse_reply(raw: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
     return status, headers, body
 
 
+STATUS_LABEL = {"real": ("✅", "Работает на настоящих данных"),
+                "partial": ("◐", "Частично настоящее"),
+                "demo": ("⚠️", "Демо: данные выдуманы, ответа на вопрос нет")}
+
+
+def _esc(text: Any) -> str:
+    return (str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;"))
+
+
+def report_html(slug: str, report: dict[str, Any] | None) -> str:
+    """The verdict bar on top of a prototype's own page: question, answer, real or demo."""
+    back = f'<a href="/#protos/{_esc(slug)}" style="color:#8ab4ff">← все прототипы</a>'
+    style = ("font:15px/1.45 -apple-system,system-ui,sans-serif;background:#16181c;color:#e8e8ea;"
+             "border-bottom:1px solid #2c2e33;padding:14px 18px;position:relative;z-index:99999")
+    if not report:
+        return f'<div style="{style}">{back}</div>'
+    icon, label = STATUS_LABEL.get(report.get("status"), STATUS_LABEL["demo"])
+    color = {"real": "#3ecf8e", "partial": "#e0b341"}.get(report.get("status"), "#ff8a65")
+    fake = (f'<div style="margin-top:6px;color:#aab">Что выдумано и как сделать настоящим: '
+            f'{_esc(report.get("fake"))}</div>') if report.get("fake") else ""
+    use = f'<div style="margin-top:6px;color:#aab">Как пользоваться: {_esc(report.get("use"))}</div>' \
+        if report.get("use") else ""
+    return (f'<div style="{style}"><div style="display:flex;gap:12px;justify-content:space-between;'
+            f'flex-wrap:wrap"><b style="color:{color}">{icon} {_esc(label)}</b>{back}</div>'
+            f'<div style="margin-top:6px;color:#aab">Вопрос: {_esc(report.get("question"))}</div>'
+            f'<div style="margin-top:2px;font-size:17px"><b>{_esc(report.get("answer"))}</b></div>'
+            f'{fake}{use}</div>')
+
+
+def with_report(html: str, slug: str, report: dict[str, Any] | None) -> str:
+    bar = report_html(slug, report)
+    m = re.search(r"<body[^>]*>", html, re.IGNORECASE)
+    return html[:m.end()] + bar + html[m.end():] if m else bar + html
+
+
 class ProtoServer:
     """Lists prototypes and answers ``/p/<slug>/...`` with their own handler classes."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, sessions: Any = None) -> None:
         self.root = root
+        self.sessions = sessions  # for the report shown on top of a prototype's page
         self._handlers: dict[str, type[BaseHTTPRequestHandler]] = {}
         self._lock = threading.Lock()
 
@@ -154,6 +191,7 @@ class ProtoServer:
                 "title": data.get("title") or title or (a.headline if a else slug),
                 "result": data.get("result") or what or data.get("summary") or "",
                 "try": data.get("try") or "",
+                "report": data.get("report") or None,
                 "summary": data.get("summary") or "", "next": data.get("next") or "",
                 "readme": readme[:6000],
                 "video_id": a.video_id if a else None,
@@ -164,6 +202,17 @@ class ProtoServer:
                 "folder": str(folder), "url": f"/p/{slug}/",
             })
         return sorted(out, key=lambda r: r["n"], reverse=True)
+
+    def report(self, slug: str) -> dict[str, Any] | None:
+        if self.sessions is None:
+            return None
+        with self.sessions() as session:
+            for a in session.scalars(select(Analysis).where(Analysis.kind == "poc",
+                                                            Analysis.json.like(f'%"slug": "{slug}"%'))):
+                data = json.loads(a.json or "{}")
+                if data.get("slug") == slug:
+                    return data.get("report")
+        return None
 
     def handler(self, slug: str) -> type[BaseHTTPRequestHandler]:
         """The prototype's handler class, importing its server.py once."""
@@ -246,7 +295,10 @@ class ProtoServer:
         if "text/html" in ctype:
             charset = re.search(r"charset=([\w-]+)", ctype)
             text = out_body.decode(charset.group(1) if charset else "utf-8", errors="replace")
-            out_body = rewrite_html(text, f"/p/{slug}").encode("utf-8")
+            text = rewrite_html(text, f"/p/{slug}")
+            if path in ("", "/") or path.startswith("/?"):
+                text = with_report(text, slug, self.report(slug))
+            out_body = text.encode("utf-8")
             out_headers = [(k, v) for k, v in out_headers if k.lower() != "content-type"]
             out_headers.append(("content-type", "text/html; charset=utf-8"))
         for i, (k, v) in enumerate(out_headers):  # a redirect inside the prototype stays inside
