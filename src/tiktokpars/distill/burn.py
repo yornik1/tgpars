@@ -353,7 +353,8 @@ def scout_when_dry(store: service.Store, burn_id: str) -> bool:
     def run() -> None:
         from . import scout  # here: scout imports pipeline, which imports this module
         try:
-            scout.find(store)
+            if scout.next_queued(store) is None:  # found channels wait first: no new search
+                scout.find(store)
             scout.run_queue(store)
             cfg.put_raw(sessions, DOING, "своё разобрано; новые каналы найдены и оценены — смотри «Разведку»")
         except Exception as exc:  # noqa: BLE001 - a failed search must not stop burn

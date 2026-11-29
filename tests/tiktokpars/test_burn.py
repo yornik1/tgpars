@@ -354,6 +354,7 @@ def test_dry_burn_lists_deeper_then_looks_for_new_channels_once(env, monkeypatch
     monkeypatch.setattr(service, "collect_channel", lambda store, ch, limit=0: listed.append(limit) or [])
     monkeypatch.setattr(scout, "find", lambda store: found.append("find"))
     monkeypatch.setattr(scout, "run_queue", lambda store: found.append("eval"))
+    monkeypatch.setattr(scout, "next_queued", lambda store: None)
 
     class Now:  # run the background search right here
         def __init__(self, target, **_kw):

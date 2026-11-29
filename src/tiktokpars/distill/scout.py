@@ -255,8 +255,10 @@ def recover_running(store: service.Store) -> int:
 
 def next_queued(store: service.Store) -> int | None:
     with store.sessions() as session:
+        # Russian-speaking channels are evaluated first
+        not_ru = func.coalesce(ScoutCandidate.why, "").not_like("%(ru)")
         return session.scalar(select(ScoutCandidate.id).where(ScoutCandidate.status == "queued")
-                              .order_by(ScoutCandidate.found_at, ScoutCandidate.id).limit(1))
+                              .order_by(not_ru, ScoutCandidate.found_at, ScoutCandidate.id).limit(1))
 
 
 # --- evaluate ----------------------------------------------------------------------

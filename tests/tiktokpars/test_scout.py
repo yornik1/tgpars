@@ -169,3 +169,13 @@ def test_web_api_add_hide_and_watch(env, monkeypatch):  # noqa: F811
     assert out["added"] is True and out["username"] == "two"
     assert client.post(f"/api/scout/{ids['two']}/eval").status_code == 409
     assert client.post("/api/scout/add", json={"channels": "  "}).status_code == 400
+
+
+def test_russian_speaking_candidates_are_evaluated_first(env):  # noqa: F811
+    with env.store.sessions() as session:
+        session.add(ScoutCandidate(platform="tiktok", username="old_en", why="tools (en)", status="queued"))
+        session.add(ScoutCandidate(platform="tiktok", username="new_ru", why="нейросети (ru)", status="queued"))
+        session.commit()
+    first = scout.next_queued(env.store)
+    with env.store.sessions() as session:
+        assert session.get(ScoutCandidate, first).username == "new_ru"
