@@ -29,6 +29,7 @@ for the web page and for the «manual stop at night» rule.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -51,12 +52,17 @@ from . import queue
 from . import settings as cfg
 
 log = logging.getLogger("tiktokpars.distill.burn")
+_thread = threading.Thread  # tests swap this one name, never threading.Thread itself
 
 UNTIL = "burn_until"
 STARTED = "burn_started_at"
 LISTED = "burn_listed"  # burn session id whose deeper channel listing was done
 STEPS = "burn_steps"  # comma-separated subset of ALL_STEPS chosen at start
 ALL_STEPS = ("dig", "older", "deeper")
+DOING = "burn_doing"  # what a dry burn is doing now, shown on the page
+DEPTH = "burn_depth"  # how deep the last deeper listing went (grows each dry burn)
+SCOUTED = "burn_scouted"  # burn id whose scout run was started
+DEPTHS = (60, 200, 500)  # videos per channel: each dry burn goes one step deeper
 WINDOW = timedelta(hours=5)
 REFILL_WHEN_BELOW = 2  # keep at least this many items waiting in a lane
 REFILL_BATCH = 4
@@ -106,6 +112,7 @@ def status(sessions: Any, now: datetime | None = None) -> dict[str, Any]:
         "started_at": started.isoformat() if started else None,
         "cap": cfg.get(sessions, "burn_cap"),
         "steps": list(steps(sessions)),
+        "doing": cfg.get_raw(sessions, DOING) if active else None,
         "ends_by": cfg.get_raw(sessions, ENDS_BY) if active else None,
         "last_stop": None if active or not (stopped := cfg.get_time(sessions, STOPPED_AT)) else {
             "reason": cfg.get_raw(sessions, STOP_REASON), "at": stopped.isoformat()},
@@ -213,7 +220,7 @@ def auto_start(sessions: Any, emit: EventFn, now: datetime | None = None) -> str
         window_open = reset is not None and reset > now
         if window_open and snap.five_hour is not None and snap.five_hour >= cfg.get(sessions, "burn_cap"):
             return "auto:full"
-    state = start(sessions, now, chosen=steps(sessions), until_max=end)
+    state = start(sessions, now, chosen=ALL_STEPS, until_max=end)
     emit("burn_started", until=state["until"], cap=state["cap"])
     return "auto:started"
 
@@ -307,20 +314,54 @@ def queue_older_videos(sessions: Any, limit: int = REFILL_BATCH,
                              bypass_limit=True) for vid in rows)
 
 
+def next_depth(sessions: Any) -> int | None:
+    """The next listing depth: one step deeper than last time; None when the deepest is done."""
+    last = int(cfg.get_raw(sessions, DEPTH) or 0)
+    return next((d for d in DEPTHS if d > last), None)
+
+
 def list_deeper(store: service.Store, burn_id: str) -> int:
-    """Once per burn: list more of each watched channel so there is old material."""
+    """Once per burn: list more of each watched channel so there is old material.
+    Every burn that runs dry lists one step deeper (60 -> 200 -> 500 videos per channel)."""
     sessions = store.sessions
     if cfg.get_raw(sessions, LISTED) == burn_id:
         return 0
+    depth = next_depth(sessions) or DEPTHS[-1]
+    cfg.put_raw(sessions, DOING, f"смотрю каналы глубже: до {depth} видео на канал")
     with sessions() as session:
         channels = [(w.platform, w.username) for w in session.scalars(select(WatchedChannel))]
     for platform, username in channels:
         try:
-            service.collect_channel(store, Channel(platform, username), limit=DEEP_LISTING)
+            service.collect_channel(store, Channel(platform, username), limit=depth)
         except Exception as exc:  # noqa: BLE001 - one blocked channel must not stop the burn
             log.warning("burn: deeper listing of %s:%s failed: %s", platform, username, exc)
     cfg.put_raw(sessions, LISTED, burn_id)
+    cfg.put_raw(sessions, DEPTH, str(depth))
     return len(channels)
+
+
+def scout_when_dry(store: service.Store, burn_id: str) -> bool:
+    """Nothing left to process: look for new channels (Russian-speaking first) and give
+    each a trial score, in the background, once per burn. New channels never join the
+    feed by themselves: the person adds them from «Разведка»."""
+    sessions = store.sessions
+    if cfg.get_raw(sessions, SCOUTED) == burn_id:
+        return False
+    cfg.put_raw(sessions, SCOUTED, burn_id)
+    cfg.put_raw(sessions, DOING, "своё разобрано: ищу новые каналы, сначала русскоязычные (вкладка «Разведка»)")
+
+    def run() -> None:
+        from . import scout  # here: scout imports pipeline, which imports this module
+        try:
+            scout.find(store)
+            scout.run_queue(store)
+            cfg.put_raw(sessions, DOING, "своё разобрано; новые каналы найдены и оценены — смотри «Разведку»")
+        except Exception as exc:  # noqa: BLE001 - a failed search must not stop burn
+            log.warning("burn: scout failed: %s", exc)
+            cfg.put_raw(sessions, DOING, f"своё разобрано; поиск новых каналов не удался: {str(exc)[:120]}")
+
+    _thread(target=run, name="burn-scout", daemon=True).start()
+    return True
 
 
 def tick(store: service.Store, emit: EventFn, now: datetime | None = None) -> str:
@@ -348,6 +389,11 @@ def tick(store: service.Store, emit: EventFn, now: datetime | None = None) -> st
         if not older and "deeper" in chosen and list_deeper(store, end.isoformat()):
             older = queue_older_videos(sessions, seen_since=since)
         added += older
+    if added:
+        cfg.put_raw(sessions, DOING, "")
+    elif not _waiting(sessions, ("transcribe", "triage", "distill", "dig", "poc")) \
+            and scout_when_dry(store, end.isoformat()):
+        return "dry:scout"  # dry: everything listed is processed and every good card is dug
     return f"refill:{added}"
 
 

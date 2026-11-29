@@ -345,3 +345,30 @@ def test_stop_reason_is_kept_and_night_end_is_reported(env):  # noqa: F811
     assert reasons == ["night"]
     last = burn.status(s, _local(8, 1))["last_stop"]
     assert last["reason"] == "night" and datetime.fromisoformat(last["at"]) == _local(8, 1)
+
+
+def test_dry_burn_lists_deeper_then_looks_for_new_channels_once(env, monkeypatch):  # noqa: F811
+    from tiktokpars.distill import scout
+    s = env.store.sessions
+    listed, found = [], []
+    monkeypatch.setattr(service, "collect_channel", lambda store, ch, limit=0: listed.append(limit) or [])
+    monkeypatch.setattr(scout, "find", lambda store: found.append("find"))
+    monkeypatch.setattr(scout, "run_queue", lambda store: found.append("eval"))
+
+    class Now:  # run the background search right here
+        def __init__(self, target, **_kw):
+            self.target = target
+
+        def start(self):
+            self.target()
+    monkeypatch.setattr(burn, "_thread", Now)
+    from tiktokpars.db.models import WatchedChannel
+    with s() as session:
+        session.add(WatchedChannel(platform="tiktok", username="chan"))
+        session.commit()
+    burn.start(s, chosen=("dig", "older", "deeper"))
+    assert burn.tick(env.store, lambda *a, **k: None) == "dry:scout"
+    assert listed == [60] and found == ["find", "eval"]
+    assert "новые каналы" in burn.status(s)["doing"]
+    assert burn.tick(env.store, lambda *a, **k: None) == "refill:0"  # once per burn
+    assert burn.next_depth(s) == 200  # the next dry burn goes deeper

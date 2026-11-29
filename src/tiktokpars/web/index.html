@@ -718,7 +718,8 @@ function renderStatus() {
   if (b.active) {
     const p = b.progress || {};
     line2 = `<span class="grow">🔥 разобрано ${esc(p.distilled || 0)} видео · в очереди ${esc(p.waiting || 0)} · ${esc(p.dug || 0)} проверено в вебе` +
-      `${p.poc ? ` · ${esc(p.poc)} прототипов` : ""}${vibeFree(ov) ? "" : ` · окно ${esc(pct(q?.five_hour))}`}${b.until ? ` (до ${esc(hm(b.until))})` : ""}</span>` +
+      `${p.poc ? ` · ${esc(p.poc)} прототипов` : ""}${vibeFree(ov) ? "" : ` · окно ${esc(pct(q?.five_hour))}`}${b.until ? ` (до ${esc(hm(b.until))})` : ""}` +
+      (b.doing ? `<div class="small" style="margin-top:3px">сейчас: ${esc(b.doing)}${/Разведк/.test(b.doing) ? ` · <a href="#scout">открыть «Разведку»</a>` : ""}</div>` : "") + `</span>` +
       `<button class="btn small" data-burn="stop">Стоп</button>`;
   } else {
     // The numbers come with each background claude call; when the worker has been idle they
@@ -1819,6 +1820,8 @@ function scRow(c, base) {
   return `<div class="panel sc-row"><div class="sc-thumbs">${thumbs}</div><div>
     <div class="sc-head"><b><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.label)}</a></b>
       ${c.nickname ? `<span class="muted">${esc(c.nickname)}</span>` : ""}${score}
+      ${c.lang === "ru" ? '<span class="sbadge done" title="названия и описания роликов по-русски">🇷🇺 по-русски</span>' : c.lang === "en" ? '<span class="sbadge" title="названия и описания роликов не по-русски">по-английски</span>' : ""}
+      ${c.small ? '<span class="sbadge error" title="меньше 5 тыс. подписчиков">мало подписчиков</span>' : ""}
       ${st ? `<span class="small">${c.status === "running" ? '<span class="spin"></span> ' : ""}${esc(st)}</span>` : ""}
       <span class="small">${c.source === "manual" ? "добавлен вручную" : "найден поиском"}</span></div>
     ${nums ? `<div class="sc-nums">${esc(nums)}</div>` : ""}

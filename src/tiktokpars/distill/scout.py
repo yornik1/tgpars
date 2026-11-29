@@ -424,6 +424,20 @@ def _sample_json(video: Video, card: Analysis) -> dict[str, Any]:
     }
 
 
+MIN_FOLLOWERS = 5000  # below this a channel goes to the bottom of the list as «мало подписчиков»
+_CYR = re.compile(r"[а-яёА-ЯЁ]")
+_LAT = re.compile(r"[a-zA-Z]")
+
+
+def channel_lang(videos: list[Video], why: str | None = None) -> str:
+    """«ru» when the channel's own titles and descriptions are mostly in Cyrillic."""
+    text = " ".join(f"{v.title or ''} {v.description or ''}" for v in videos[:15])
+    cyr, lat = len(_CYR.findall(text)), len(_LAT.findall(text))
+    if cyr + lat < 40:  # too little text: trust what the search said
+        return "ru" if why and "(ru)" in why else "?"
+    return "ru" if cyr >= 0.4 * (cyr + lat) else "en"
+
+
 def candidate_json(session: Session, row: ScoutCandidate) -> dict[str, Any]:
     account = session.scalar(select(Account).where(
         Account.platform == row.platform, func.lower(Account.username) == row.username.lower()))
@@ -447,6 +461,8 @@ def candidate_json(session: Session, row: ScoutCandidate) -> dict[str, Any]:
         "nickname": account.nickname if account else None,
         "bio": account.bio if account else None,
         "followers": account.followers if account else None,
+        "lang": channel_lang(videos, row.why),
+        "small": bool(account and account.followers is not None and account.followers < MIN_FOLLOWERS),
         "listed": row.listed, "posts_30d": row.posts_30d, "median_views": row.median_views,
         "er": row.er, "last_post_at": iso_utc(row.last_post_at),
         "sample_n": row.sample_n, "avg_score": row.avg_score, "good_n": row.good_n,
@@ -465,4 +481,6 @@ def listing(session: Session, *, include_hidden: bool = False) -> list[dict[str,
         rows = [r for r in rows if r.status != "hidden"]
     rows.sort(key=lambda r: (ORDER.get(r.status, 9), -(r.good_n or 0), -(r.avg_score or -1),
                              -(r.id or 0)))
-    return [candidate_json(session, r) for r in rows]
+    out = [candidate_json(session, r) for r in rows]
+    # Russian-speaking channels first, tiny ones last, the rest keeps the order above
+    return sorted(out, key=lambda c: (ORDER.get(c["status"], 9) >= 5, c["small"], c["lang"] != "ru"))

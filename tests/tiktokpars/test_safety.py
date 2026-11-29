@@ -133,3 +133,13 @@ def test_look_alike_digits():
     from tiktokpars.distill.main_link import norm, spellings
     assert norm("G0DM0D3") == norm("GODMOD3") == "godmode"
     assert "G0DM0D3" in spellings("GODMOD3")
+
+
+def test_channel_language_from_its_own_titles():
+    from types import SimpleNamespace as V
+
+    from tiktokpars.distill.scout import channel_lang
+    ru = [V(title="Нейросети для программистов: Claude Code за 5 минут", description="разбор и сравнение")] * 3
+    en = [V(title="Claude Code in five minutes, a full walkthrough", description="agents and tools")] * 3
+    assert channel_lang(ru) == "ru" and channel_lang(en) == "en"
+    assert channel_lang([], "хорошие разборы (ru)") == "ru"
