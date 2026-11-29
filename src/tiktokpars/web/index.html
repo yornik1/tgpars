@@ -357,7 +357,7 @@ dialog.wide { max-width: 980px; }
 <section id="tab-queues" hidden>
   <div class="funnel" id="funnel"></div>
   <div class="qtools">
-    <label class="chip" id="q-allbox" title="Отметить все видео, показанные ниже"><input type="checkbox" id="q-all"> Выбрать все</label>
+    <label class="chip" id="q-allbox" title="Отметить все видео, показанные ниже"><input type="checkbox" id="q-all" aria-label="Выбрать все показанные видео"> Выбрать все</label>
     <div class="chips" id="q-status"></div>
     <select id="q-channel"></select>
     <span class="sp"></span>
@@ -652,6 +652,7 @@ function show(name, arg) {
   if (!TABS.includes(name)) name = "feed";
   if (name === "card") { if (!arg && !state.cardId) name = "feed"; else state.cardId = arg || state.cardId; }
   state.tab = name;
+  $$("dialog[open]").forEach((d) => d.close());  // a dialog from the last tab must not stay on top
   $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   if (name === "channels" && arg) state.ch = arg;
   if (name === "protos") state.proto = arg || null;
@@ -860,7 +861,7 @@ function renderFeed() {
   $$("#feed-view button").forEach((b) => b.classList.toggle("active", b.dataset.view === fs.view));
   $("#n-todo").textContent = fs.counts?.todo || "";
   $("#n-done").textContent = fs.counts?.done || "";
-  const cats = arch ? [["", "Все"], ...Object.entries(fs.cats)] : MAIN_CATS;
+  const cats = Object.keys(fs.cats || {}).length ? [["", "Все"], ...Object.entries(fs.cats)] : MAIN_CATS;
   $("#cat-chips").innerHTML = cats.map(([k, label]) =>
     `<button class="chip ${fs.category === k ? "active" : ""}" data-cat="${esc(k)}">${esc(label)}</button>`).join("");
   $("#feed-main").hidden = arch;
@@ -1172,7 +1173,6 @@ $("#feed-view").onclick = (e) => {
   if (!b) return;
   fs.view = b.dataset.view;
   if (fs.view === "top") { fs.q = ""; $("#feed-q").value = ""; }
-  if (!isArch() && !(fs.category in Object.fromEntries(MAIN_CATS))) fs.category = "";
   loadFeed();
 };
 let qTimer;
@@ -1318,7 +1318,7 @@ function renderChannelDetail() {
       const tr = busy("transcript", v.video_id), dl = busy("download", v.video_id);
       const head = v.card && v.card.kind === "distill" && v.card.useful ? v.card.headline : null;
       return `<tr data-id="${esc(v.video_id)}">
-        <td style="width:22px"><input type="checkbox" data-pick ${state.vsel.has(v.video_id) ? "checked" : ""}></td>
+        <td style="width:22px"><input type="checkbox" data-pick ${state.vsel.has(v.video_id) ? "checked" : ""} aria-label="Отметить: ${esc(head || v.title || v.description || v.video_id)}"></td>
         <td style="width:50px">${v.thumb ? `<img class="th" loading="lazy" src="${esc(v.thumb)}" alt="" data-act="view">` : '<div class="th"></div>'}</td>
         <td class="vmain"><div class="desc" title="${esc(v.description || v.title || "")}">${esc(head || v.title || v.description || "(без описания)")}</div>
           <div class="small">${esc(date(v.posted_at))} · 👁 ${esc(num(v.views))}${v.duration ? ` · ${esc(dur(v.duration))}` : ""}${v.has_media ? " · mp4" : ""}${v.has_transcript ? " · текст" : ""}</div></td>
@@ -1516,6 +1516,15 @@ function groupItems(items) {
     return st.includes("error") ? 0 : st.includes("running") ? 1 : st.includes("queued") ? 2 : 3; };
   return [...by.values()].sort((a, b) => rank(a) - rank(b) || (b.updated || "").localeCompare(a.updated || ""));
 }
+// Where a video ended up: an error or work in progress first, else its last stage.
+function outcome(g) {
+  const st = Object.values(g.stages).map((i) => i.status);
+  if (st.includes("error")) return "error";
+  if (st.includes("queued") || st.includes("running")) return "active";
+  if (st.every((x) => x === "removed")) return "removed";
+  const last = Object.keys(STAGE).map((k) => g.stages[k]).filter((i) => i && i.status !== "removed").pop();
+  return last?.status === "skipped" ? "skipped" : "done";
+}
 function qrowHtml(g) {
   const title = g.headline || g.title || "(без описания)";
   const hasCard = g.stages.distill?.status === "done" || g.stages.triage?.status === "done";
@@ -1543,7 +1552,7 @@ function qrowHtml(g) {
     : live ? `<button class="btn small ghost danger" data-q="remove" data-id="${esc(any.id)}" title="Все этапы этого видео → убрано">🗑</button>` : "";
   const bad = items.some((i) => i.status === "error");
   return `<div class="qrow ${bad ? "bad" : ""}" data-vid="${esc(g.video_id)}">
-    <input type="checkbox" data-qpick ${qs.sel.has(g.video_id) ? "checked" : ""} title="Отметить для действий сверху">
+    <input type="checkbox" data-qpick ${qs.sel.has(g.video_id) ? "checked" : ""} title="Отметить для действий сверху" aria-label="Отметить: ${esc(title)}">
     <img class="th" loading="lazy" src="/files/thumb/${encodeURIComponent(g.video_id)}" alt="" onerror="this.style.visibility='hidden'">
     <div style="min-width:0"><div class="desc">${t}</div>
       <div class="small">${g.username ? "@" + esc(g.username) + " · " : ""}${now ? `<span class="sbadge running">${esc(DOING[now.stage])}…</span> · ` : ""}${esc(when(g.updated))}</div>
@@ -1561,7 +1570,7 @@ function renderQueues() {
   if (!data) return;
   $("#funnel").innerHTML = Object.keys(STAGE).map((s) => {
     const c = data.counts[s] || {};
-    return `<button class="panel fstage ${qs.stage === s ? "active" : ""}" data-stage="${s}">
+    return `<button class="panel fstage ${qs.stage === s ? "active" : ""}" data-stage="${s}" aria-label="${esc(STAGE_TITLE[s])}: показать только этот этап" title="Показать только этап «${esc(STAGE_TITLE[s])}» (нажать ещё раз — все)">
       <div class="t">${esc(STAGE_TITLE[s])}</div><div class="big">${esc((c.queued || 0) + (c.running || 0))}</div>
       <div class="s">ждут${c.running ? ` · <b>${esc(c.running)} сейчас</b>` : ""} · готово ${esc(c.done || 0)}${c.skipped ? ` · пропущено ${esc(c.skipped)}` : ""}${c.error ? ` · <span class="e">ошибок ${esc(c.error)}</span>` : ""}</div></button>`;
   }).join("");
@@ -1571,8 +1580,10 @@ function renderQueues() {
   const sel = $("#q-channel");
   sel.innerHTML = `<option value="">Все каналы</option>` + chans.map((u) => `<option value="${esc(u)}" ${qs.channel === u ? "selected" : ""}>@${esc(u)}</option>`).join("");
   const has = (g, st) => Object.values(g.stages).some((i) => i.status === st && (!qs.stage || i.stage === qs.stage));
+  // Without a stage picked each video is in exactly one filter: its outcome so far.
   const okStat = (g) => qs.status === "all" ? (!qs.stage || g.stages[qs.stage])
-    : qs.status === "active" ? has(g, "queued") || has(g, "running") : has(g, qs.status);
+    : qs.stage ? (qs.status === "active" ? has(g, "queued") || has(g, "running") : has(g, qs.status))
+    : outcome(g) === qs.status;
   const cntStat = (k) => { const save = qs.status; qs.status = k; const n = groups.filter((g) => okStat(g) && (!qs.channel || g.username === qs.channel)).length; qs.status = save; return n; };
   $("#q-status").innerHTML = SF.map(([k, l]) => `<button class="chip ${qs.status === k ? "active" : ""}" data-st="${k}">${esc(l)}<span class="n">${esc(cntStat(k))}</span></button>`).join("");
   groups = groups.filter((g) => okStat(g) && (!qs.channel || g.username === qs.channel));
@@ -1807,8 +1818,11 @@ function scCompare(c, base) {
 function scSample(s) {
   const pts = (s.points || []).slice(0, 3).map((p) => `<li>${esc(typeof p === "string" ? p : p.text || JSON.stringify(p))}</li>`).join("");
   return `<div class="sc-sample"><span class="score ${scoreCls(s.score)}">${esc(Math.round(s.score))}/10</span>
-    <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.headline || "без заголовка")}</a>
+    <b>${esc(s.headline || "без заголовка")}</b>
     <div class="small">${s.posted_at ? esc(date(s.posted_at)) + " · " : ""}${s.views != null ? esc(num(s.views)) + " просм. · " : ""}${esc(s.why_score || "")}${s.kind === "distill" ? " · карточка из ленты" : ""}</div>
+    <div class="qlinks"><a href="#" data-sctext="${esc(s.video_id)}" data-title="${esc(s.headline || "")}" data-url="${esc(s.url || "")}">📝 текст видео</a>
+      ${s.kind === "distill" ? ` · <a href="#card/${esc(encodeURIComponent(s.video_id))}">📄 карточка</a>` : ""}
+      ${safeUrl(s.url) ? ` · <a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">▶ видео ↗</a>` : ""}</div>
     ${pts ? `<details><summary class="small">тезисы</summary><ul class="small">${pts}</ul></details>` : ""}</div>`;
 }
 function scRow(c, base) {
@@ -1990,6 +2004,11 @@ $("#sc-add-form").onsubmit = async (e) => {
   } catch (err) { toast({ id: "sca", status: "error", label: "Добавить", error: err.message, seconds: 0 }); }
 };
 $("#sc-list").onclick = async (e) => {
+  const tx = e.target.closest("[data-sctext]");
+  if (tx) {
+    e.preventDefault();
+    return showVideo({ video_id: tx.dataset.sctext, title: tx.dataset.title, url: tx.dataset.url, has_transcript: true });
+  }
   const b = e.target.closest("[data-sc]");
   if (!b) return;
   b.disabled = true;
