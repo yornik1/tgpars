@@ -60,9 +60,12 @@ def test_find_queues_new_handles_only(env):  # noqa: F811
         calls = list(session.scalars(select(LLMCall)))
     assert rows["newone"].status == "queued" and rows["newone"].why == "новые инструменты (ru)"
     assert rows["newone"].query == "claude code tiktok"
-    assert [c.stage for c in calls] == ["scout"]
-    call = json.loads(max(env.dump.glob("call-*.json")).read_text())
-    assert "WebSearch" in " ".join(call["argv"]) and "@mine" in call["stdin"]
+    # Russian-speaking first; 2 of 10 is under half, so one more search for the rest
+    assert [c.stage for c in calls] == ["scout", "scout"]
+    first, second = (json.loads(p.read_text()) for p in sorted(env.dump.glob("call-*.json"))[:2])
+    assert "ТОЛЬКО русскоязычные" in " ".join(first["argv"])
+    assert "англоязычные и другие" in " ".join(second["argv"])
+    assert "WebSearch" in " ".join(first["argv"]) and "@mine" in first["stdin"]
     # A second search never suggests the same channels again.
     assert scout.find(env.store, topics=["x"])["added"] == []
 

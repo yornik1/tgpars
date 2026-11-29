@@ -50,7 +50,15 @@ from ..targets import Channel, parse_channel
 from .llm import run_claude_pressed
 from .pipeline import closed_video_reason, mark_closed
 from .profile import compact_profile
-from .prompts import CATEGORIES, DISTILL_SYSTEM, SCOUT_SYSTEM, distill_message, scout_message
+from .prompts import (
+    CATEGORIES,
+    DISTILL_SYSTEM,
+    SCOUT_LANG_ANY,
+    SCOUT_LANG_RU,
+    SCOUT_SYSTEM,
+    distill_message,
+    scout_message,
+)
 
 log = logging.getLogger("tiktokpars.distill.scout")
 
@@ -128,7 +136,19 @@ def default_topics(session: Session) -> list[str]:
 
 def find(store: service.Store, *, topics: list[str] | None = None,
          limit: int = FIND_LIMIT) -> dict[str, Any]:
-    """One web-search call -> new candidates (status ``queued``). Returns a summary."""
+    """Russian-speaking channels first: one search for them only, then — only when they
+    filled less than half of ``limit`` — one more for the rest. Returns a summary."""
+    ru = _find(store, topics=topics, limit=limit, lang="ru")
+    if len(ru["added"]) * 2 >= limit:
+        return ru
+    rest = _find(store, topics=topics, limit=limit - len(ru["added"]), lang="any")
+    return {"added": ru["added"] + rest["added"], "queries": ru["queries"] + rest["queries"],
+            "topics": ru["topics"], "ru": len(ru["added"])}
+
+
+def _find(store: service.Store, *, topics: list[str] | None, limit: int,
+          lang: str) -> dict[str, Any]:
+    """One web-search call -> new candidates (status ``queued``)."""
     sessions = store.sessions
     with sessions() as session:
         profile = compact_profile(store.settings.data_dir, session)
@@ -137,7 +157,8 @@ def find(store: service.Store, *, topics: list[str] | None = None,
         exclude = sorted(known_handles(session))
     res = run_claude_pressed(
         store, "scout", scout_message(profile, topics, examples, exclude, limit),
-        system=SCOUT_SYSTEM.replace("{limit}", str(limit)),
+        system=SCOUT_SYSTEM.replace("{limit}", str(limit))
+        .replace("{lang_rule}", SCOUT_LANG_RU if lang == "ru" else SCOUT_LANG_ANY),
     )
     if not res.ok:
         raise RuntimeError(f"поиск не удался: {res.error}")
@@ -154,10 +175,12 @@ def find(store: service.Store, *, topics: list[str] | None = None,
                 continue
             skip.add(handle)
             why = str(raw.get("why") or "").strip()
-            lang = str(raw.get("lang") or "").strip()
+            said = str(raw.get("lang") or "").strip()
+            if lang == "ru" and said and said != "ru":
+                continue  # the Russian pass keeps Russian-speaking authors only
             session.add(ScoutCandidate(
                 platform="tiktok", username=handle, source="search", query=query,
-                why=f"{why} ({lang})" if lang and why else why or None, status="queued"))
+                why=f"{why} ({said or lang})" if why else None, status="queued"))
             added.append(handle)
             if len(added) >= limit:
                 break
