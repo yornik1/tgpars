@@ -650,8 +650,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for item in session.scalars(select(PipelineItem).where(PipelineItem.video_id.in_(ids))):
                 stages.setdefault(item.video_id, {})[item.stage] = {
                     "id": item.id, "status": item.status, "error": item.error}
+            slugs: dict[str, str] = {}
             for a in session.scalars(select(Analysis).where(
-                    Analysis.video_id.in_(ids), Analysis.kind.in_(("triage", "distill")))):
+                    Analysis.video_id.in_(ids), Analysis.kind.in_(("triage", "distill", "poc")))):
+                if a.kind == "poc":
+                    slugs[a.video_id] = json.loads(a.json or "{}").get("slug")
+                    continue
                 # The distill card wins over the triage verdict.
                 if a.kind == "distill" or a.video_id not in cards:
                     cards[a.video_id] = {"kind": a.kind, "useful": a.useful, "score": a.score,
@@ -659,6 +663,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for r in rows:
             r["pipeline"] = stages.get(r["video_id"], {})
             r["card"] = cards.get(r["video_id"])
+            r["poc_slug"] = slugs.get(r["video_id"])
         return rows
 
     @app.post("/api/collect")

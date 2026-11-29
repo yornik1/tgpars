@@ -147,6 +147,7 @@ h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: v
 .qtools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
 #q-allbox { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; color: var(--text); }
 .qlinks { font-size: 13px; margin-top: 3px; } .qlinks a { margin-right: 2px; }
+.headline a.hlink { color: inherit; text-decoration: none; } .headline a.hlink:hover { text-decoration: underline; }
 .qrow { display: grid; grid-template-columns: 22px 42px minmax(0, 1fr) auto auto; gap: 4px 12px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); }
 .qrow:first-child { border-top: 0; }
 .qrow.bad { background: #1f1414; }
@@ -316,7 +317,7 @@ dialog.wide { max-width: 980px; }
       </div>
       <div id="chlist"><div class="empty"><span class="spin"></span></div></div>
     </div>
-    <div id="chdetail"><div class="empty">Выберите канал слева.</div></div>
+    <div id="chdetail"><div class="empty">Выберите канал слева — справа появятся его видео.</div></div>
   </div>
 </section>
 
@@ -677,7 +678,7 @@ async function loadOverview() {
   renderStatus();
   renderOnboard();
   if (state.tab === "stats") renderGauges();
-  if (state.tab === "channels") renderChannelList();
+  if (state.tab === "channels" && !typing()) renderChannelList();
 }
 function renderHeader() {
   const ov = state.ov, q = ov.quota, alive = !!ov.worker_alive;
@@ -1044,7 +1045,7 @@ function cardHtml(c) {
         <span title="дата видео">видео ${esc(date(c.date))}</span>
         ${c.useful === false ? '<span class="sbadge error">отсеяно</span>' : ""}
       </div>
-      <h3 class="headline">${esc(headline)}</h3>
+      <h3 class="headline"><a href="#card/${esc(encodeURIComponent(c.video_id))}" class="hlink" title="Открыть карточку отдельной страницей">${esc(headline)}</a></h3>
     </div>
     <div class="fbody">
       ${why ? `<div class="why"><b>Зачем вам:</b> ${linkify(why)}</div>` : ""}
@@ -1058,7 +1059,8 @@ function cardHtml(c) {
         ${btn("down", "👎", "Не то — меньше такого, карточка уходит в «Отсеяно»")}
         ${btn("todo", "📌 Сделать", fb.has("todo") ? "Вернуть во «Входящие»" : "Отложить в список «Сделать»")}
         ${btn("star", dugLabel, "Проверить в вебе: правда ли это, что пишут люди, нет ли обмана")}
-        ${btn("poc", pocLabel, "Собрать маленький рабочий прототип по идее", c.dig?.poc_worth ? "hot" : "")}
+        ${c.poc?.slug ? `<a class="btn small on" href="/p/${esc(encodeURIComponent(c.poc.slug))}/" target="_blank" rel="noopener" title="Открыть готовый прототип">🧪 Открыть прототип</a>`
+          : btn("poc", pocLabel, c.dig?.poc_worth ? "Проверка в вебе считает, что идея стоит прототипа — собрать" : "Собрать маленький рабочий прототип по идее", c.dig?.poc_worth ? "hot" : "")}
         ${open ? `<a class="btn small" href="${esc(open)}" target="_blank" rel="noopener noreferrer" title="Смотреть видео">▶</a>` : ""}
         <button class="btn small" data-act="text" title="Текст видео">📝</button>
         <span class="sp"></span>
@@ -1249,11 +1251,18 @@ async function openChannel(key, keepSel) {
   if (state.tab === "channels" && location.hash !== hash) history.replaceState(null, "", hash);
   renderChannelList();
   const [platform, username] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+  if (!keepSel) $("#chdetail").innerHTML = `<div class="panel empty"><span class="spin"></span> Загружаю видео @${esc(username)}…</div>`;
   try { state.videos = await api(`/api/videos?platform=${encodeURIComponent(platform)}&username=${encodeURIComponent(username)}`); }
   catch (err) { fail(err); state.videos = []; }
   renderChannelDetail();
 }
-const refreshVideos = () => state.ch && openChannel(state.ch, true);
+const refreshVideos = () => state.ch && !typing() && openChannel(state.ch, true);
+// A timer redraw would steal the cursor from a search box: wait while the person types.
+function typing() {
+  const el = document.activeElement;
+  return !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT"
+    || (el.tagName === "INPUT" && !["checkbox", "radio", "button"].includes(el.type)));
+}
 
 // Where a video is: card / rejected / in some stage / not processed.
 function vStage(v) {
@@ -1315,11 +1324,12 @@ function renderChannelDetail() {
           <div class="small">${esc(date(v.posted_at))} · 👁 ${esc(num(v.views))}${v.duration ? ` · ${esc(dur(v.duration))}` : ""}${v.has_media ? " · mp4" : ""}${v.has_transcript ? " · текст" : ""}</div></td>
         <td><span class="sbadge ${esc(s.cls)}">${esc(s.t)}</span></td>
         <td class="vacts">
-          <button class="btn small" data-act="text" ${tr ? "disabled" : ""}>${tr ? '<span class="spin"></span>' : ""}Текст</button>
+          <button class="btn small" data-act="text" ${tr ? "disabled" : ""} title="${v.has_transcript ? "Показать текст видео" : "Достать текст: субтитры или распознавание речи на Mac (≈ четверть длины видео)"}">${tr ? '<span class="spin"></span>' : ""}${v.has_transcript ? "📝 Текст" : "📝 Достать текст"}</button>
           ${v.has_media ? `<button class="btn small" data-act="view" title="Смотреть">▶</button>` : `<button class="btn small" data-act="download" ${dl ? "disabled" : ""} title="Скачать">${dl ? '<span class="spin"></span>' : "⬇"}</button>`}
           ${safeUrl(v.url) ? `<a class="btn small ghost" href="${esc(safeUrl(v.url))}" target="_blank" rel="noopener noreferrer" title="Открыть на сайте">↗</a>` : ""}
           ${s.k === "none" ? `<button class="btn small" data-act="enqueue" title="Поставить в разбор">Разобрать</button>` : ""}
-          ${s.k === "card" ? `<button class="btn small ghost" data-act="card" title="Найти карточку в ленте">📄</button>` : ""}
+          ${v.card ? `<a class="btn small ghost" href="#card/${esc(encodeURIComponent(v.video_id))}" title="Открыть карточку видео">📄 карточка</a>` : ""}
+          ${v.poc_slug ? `<a class="btn small ghost" href="/p/${esc(encodeURIComponent(v.poc_slug))}/" target="_blank" rel="noopener" title="Открыть прототип">🧪 прототип</a>` : ""}
         </td></tr>`;
     }).join("")}</table>` : '<div class="empty">Нет видео.</div>'}</div>
     <div class="selbar" id="v-selbar" ${state.vsel.size ? "" : "hidden"}>
@@ -1648,7 +1658,7 @@ $("#q-list").onclick = async (e) => {
   loadQueues(); loadOverview();
 };
 loaders.queues = loadQueues;
-setInterval(() => { if (state.tab === "queues" && !document.hidden && !qs.sel.size) loadQueues(); }, 10000);
+setInterval(() => { if (state.tab === "queues" && !document.hidden && !qs.sel.size && !typing()) loadQueues(); }, 10000);
 
 // --- «Статистика» -------------------------------------------------------------------
 const us = { days: 7 };
@@ -1908,6 +1918,7 @@ function protoHtml(r) {
       <div class="pr-from">${from}${from && r.created_at ? " · " : ""}${r.created_at ? esc(when(r.created_at)) : ""}</div>
       ${codeLine(r.code_check)}
       ${linksLine(arr(r.links), "repo-line pr")}
+      ${r.card_url ? `<div class="qlinks"><a href="${esc(r.card_url.replace(/^\//, ""))}">📄 карточка видео</a>${r.video_url && safeUrl(r.video_url) ? ` · <a href="${esc(r.video_url)}" target="_blank" rel="noopener noreferrer">▶ видео ↗</a>` : ""}</div>` : ""}
       <details><summary>Как делали и подробности</summary>
         ${how ? `<ul class="small" style="margin:4px 0;padding-left:18px">${how}</ul>` : ""}${det}
         ${r.readme ? `<details><summary>README целиком</summary><pre>${esc(r.readme)}</pre></details>` : ""}
@@ -1994,7 +2005,7 @@ $("#sc-list").onclick = async (e) => {
   route();
   if (state.tab !== "feed") loadOverview();
   setInterval(() => { if (!document.hidden) loadOverview(); }, 10000);
-  setInterval(() => { if (state.tab === "feed" && !isArch() && !document.hidden) loadFeed(); }, 60000);
+  setInterval(() => { if (state.tab === "feed" && !isArch() && !document.hidden && !typing()) loadFeed(); }, 60000);
   setInterval(() => { if (state.tab === "channels" && !document.hidden && !state.vsel.size) refreshVideos(); }, 20000);
   try { for (const job of await api("/api/jobs")) if (job.status === "running") track(job); } catch {}
 })();

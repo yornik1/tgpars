@@ -211,7 +211,10 @@ def report_html(slug: str, report: dict[str, Any] | None) -> str:
         return f'<a href="#" onclick="{js}" style="{link}">{text}</a>'
     nav = (f'<div style="display:flex;gap:16px;justify-content:space-between;flex-wrap:wrap;color:#aab">'
            f'<span><a href="/#protos/{_esc(slug)}" style="{link}">← к прототипам</a> · '
-           f'<a href="/#feed" style="{link}">лента</a> · {reveal("folder", "📂 папка")} · '
+           f'<a href="/#feed" style="{link}">лента</a> · '
+           + (f'<a href="{_esc(report["card_url"])}" style="{link}">📄 карточка видео</a> · '
+              if report.get("card_url") else "")
+           + f'{reveal("folder", "📂 папка")} · '
            f'{reveal("terminal", "⌨️ терминал")}</span><span>{video}</span></div>')
     style = ("font:15px/1.45 -apple-system,system-ui,sans-serif;background:#16181c;color:#e8e8ea;"
              "border-bottom:1px solid #2c2e33;padding:12px 18px;position:relative;z-index:99999")
@@ -290,6 +293,7 @@ class ProtoServer:
                 "video_id": a.video_id if a else None,
                 "headline": a.headline if a else None,
                 "video_url": video.url if video else None,
+                "card_url": f"/#card/{a.video_id}" if a else None,
                 "links": video_links(digs.get(a.video_id) if a else None, data.get("report")),
                 "code_check": self.code_check(slug, folder),
                 "username": video.username if video else None,
@@ -327,6 +331,7 @@ class ProtoServer:
             out = dict(json.loads(a.json or "{}").get("report") or {})
             out["headline"] = a.headline
             out["video_url"] = video.url if video else None
+            out["card_url"] = f"/#card/{a.video_id}"
             dig = session.scalar(select(Analysis).where(Analysis.video_id == a.video_id,
                                                         Analysis.kind == "dig"))
             out["links"] = video_links(json.loads(dig.json or "{}") if dig else None, out)
